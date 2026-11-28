@@ -1,7 +1,7 @@
 ---
 id: 171-evals-on-self-hosted-opik
 feature: evals-v2
-status: in-progress
+status: done
 ---
 
 # Trace and evaluate against a keyless self-hosted Opik
@@ -51,7 +51,7 @@ the tracer and the eval harness. Comet cloud behaviour (key set, no override) mu
       term is introduced.
 - [x] AC5 — `make unit-tests` green; `filterwarnings = ["error"]` untouched;
       `evals/regression/thresholds.py` byte-identical.
-- [ ] AC6 — [LIVE] With a local Opik up and `OPIK_URL_OVERRIDE=http://localhost:5173/api` in `.env`,
+- [x] AC6 — [LIVE] With a local Opik up and `OPIK_URL_OVERRIDE=http://localhost:5173/api` in `.env`,
       `python -m evals regression --case smoke-read-tool` records an
       experiment on the local server and a `decode run` files a trace there; ids pasted in the log.
 
@@ -103,3 +103,15 @@ cloud path is pinned by the existing exporter test (exact endpoint, same headers
 
 **AC6 stays open** until a local Opik is up and one case plus one `decode run` have filed against it.
 
+
+### [SWE] 2026-11-28 21:32 — AC6 live check passed; done
+Local Opik 2.3.7 (rootless podman, `http://localhost:5173/api`, no key), agent on a keyless
+OpenAI-compatible endpoint through the `modal` route, tree `ba2de95`.
+- `python -m evals regression --case smoke-read-tool` → experiment
+  `01a2237e-334c-7993-84b4-6e1a857ef1e1` (`decode-regression-gate-smoke-read-tool`), all three
+  metrics 1.0, project `decode-evals`.
+- `decode run "Read note.txt …"` → trace `01a2237e-f612-7d35-9caa-2d25bca61939` (5 spans) in
+  project `decode-local`.
+- As AC4 documents, the Opik SDK reads the process environment, not `.env`: `OPIK_URL_OVERRIDE` was
+  exported for the eval run as well as written to `.env`. The `decode run` was launched from another
+  directory with the same variables exported.
