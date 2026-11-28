@@ -9,7 +9,7 @@ Tracing shows what happened; it cannot say whether a change made the agent bette
 
 ## 1. Setup
 
-1. **decode installed and a provider key in `.env`** — [01 §1](01_install_and_usage.md#1-install) and [01 §2](01_install_and_usage.md#2-add-a-key) (`GEMINI_API_KEY` by default; or `OPENROUTER_API_KEY`). To run the agent on your own Modal endpoint instead, finish [02](02_modal_endpoints.md) first and set `LLM_PROVIDER=modal` + `MODAL_ENDPOINT_URL` as in [02 §4](02_modal_endpoints.md#4-point-decode-at-the-endpoint).
+1. **decode installed and inference configured** — follow the install and key setup for Gemini or OpenRouter, or configure your own endpoint. See [install](01_install_and_usage.md#1-install), [provider keys](01_install_and_usage.md#2-add-a-key), [Modal endpoints](02_modal_endpoints.md#4-point-decode-at-the-endpoint), and [keyless OpenAI-compatible endpoints](#keyless-openai-compatible-endpoints).
 2. **An Opik target.** For Comet cloud, set `OPIK_API_KEY` as in [01 §2](01_install_and_usage.md#2-add-a-key). For a local server, follow [Self-hosted Opik](#self-hosted-opik).
 3. **A sandbox for the benchmark** — [Docker](https://www.docker.com) running (the default, `--sandbox docker`); or a Modal token, per [02 §1](02_modal_endpoints.md#1-get-a-token-from-modal), for `--sandbox modal`.
 
@@ -103,7 +103,24 @@ Judge defaults when `EVAL_JUDGE_MODEL` is empty: `gemini` → `gemini/gemini-3.8
 
 `--sandbox modal` is where the agent's **tools** run ([03](03_sandboxing.md)); `LLM_PROVIDER=modal` is which **model** it talks to ([02](02_modal_endpoints.md)). They combine freely. On a single-container endpoint keep it at min 1 container and use `--threads 1`.
 
-⚠️ A `modal` judge runs without `logprobs` and with thinking off (the endpoint forces both), so its scores are not comparable with a gemini judge's. Compare a modal judge only against itself.
+When comparing G-Eval scores from the Modal Auto Endpoint, use the same judge for both runs. G-Eval disables `logprobs` and uses Qwen-specific `extra_body` to turn off thinking. These workarounds apply only to G-Eval.
+
+#### Keyless OpenAI-compatible endpoints
+
+To use the same unauthenticated endpoint for the agent and the Test Suite judge, configure `.env` as follows. Choose a different, stronger model for `EVAL_JUDGE_MODEL`.
+
+```dotenv
+LLM_PROVIDER=modal
+MODAL_ENDPOINT_URL=http://127.0.0.1:8000
+MODAL_ENDPOINT_MODEL=gpt-6-luna
+MODAL_PROXY_TOKEN_ID=
+MODAL_PROXY_TOKEN_SECRET=
+EVAL_JUDGE_PROVIDER=modal
+EVAL_JUDGE_MODEL=openai/gpt-6.2-sol
+# MODAL_REASONING_EFFORT=low
+```
+
+Set `COMPACTION_CONTEXT_WINDOW_TOKENS` explicitly to the agent model's input window. This proxy publishes no context-window metadata for decode to discover. `MODAL_REASONING_EFFORT` is optional and applies to the agent. Leave it empty to use the endpoint's default.
 
 ### Comparing runs
 
@@ -218,7 +235,7 @@ The experiment's feedback scores, one mean per deterministic metric (this run wa
 
 ![](../assets/opik_regression_dataset_example.png)
 
-**Test Suite + validation** — upsert the cases, run every one, an LLM judge scores each case's English `assertion`, gated on pass rate ≥ 0.8. Opik's suite judge takes a bare model name, so it runs on `gemini` or `openrouter`, never on your Modal endpoint — with a Modal-served agent, route the judge explicitly:
+**Test Suite + validation** — upsert the cases and run an LLM judge over each case's English `assertion`. The gate requires a pass rate of at least 0.8. A `modal` suite judge works only with an unauthenticated endpoint. Opik takes a bare model name, which cannot carry Modal proxy headers. For a proxy-authenticated agent endpoint, set `EVAL_JUDGE_PROVIDER=gemini` or `EVAL_JUDGE_PROVIDER=openrouter` for the suite.
 
 ```bash
 EVAL_JUDGE_PROVIDER=gemini make eval-regression-suite
@@ -228,7 +245,7 @@ One Test Suite item, with its English assertion and pass criteria:
 
 ![](../assets/opik_test_case_example.png)
 
-> ✅ **Working looks like:** Opik's suite report box (items passed, pass rate), then one line naming the `decode-regression-suite` version that ran, the pass rate against the 80% bar and the report file under `.decode/evals/suite-reports/`. A modal judge route stops up front with one line telling you to set `EVAL_JUDGE_PROVIDER`.
+> ✅ **Working looks like:** Opik's suite report box (items passed, pass rate), then one line naming the `decode-regression-suite` version that ran, the pass rate against the 80% bar and the report file under `.decode/evals/suite-reports/`.
 
 A suite run below the 80% bar, Passed/Failed per case (Opik names suite runs itself, so yours will not read `decode-regression-via-test-suites`):
 

@@ -9,9 +9,13 @@ leaks an expected answer into ``input``), the serial run wiring, and the pass-ra
 
 from __future__ import annotations
 
+import logging
+import os
 from pathlib import Path
 
 import pytest
+from pydantic import SecretStr
+from pytest_mock import MockerFixture
 
 from decode.config.settings import settings
 from evals.harness.datasets import REGRESSION_SUITE_NAME
@@ -25,6 +29,8 @@ from evals.harness.test_suite import (
     run_test_suite,
 )
 from evals.regression.case import RegressionCase
+
+_OPENAI_ENV_VARS = ("OPENAI_API_BASE", "OPENAI_BASE_URL", "OPENAI_API_KEY")
 
 
 @pytest.fixture(autouse=True)
@@ -123,31 +129,142 @@ def test_run_test_suite_registers_the_cases_and_runs_the_suite_serially(mocker):
     assert "opik_test_suite_reports" not in report.parts
 
 
-def test_the_suite_judge_follows_the_eval_judge_model_route(mocker):
-    """``EVAL_JUDGE_PROVIDER`` / ``EVAL_JUDGE_MODEL`` reach ``run_tests`` as its ``model`` (ADR-0022 §7)."""
+@pytest.mark.parametrize(
+    ("provider", "model"),
+    [("gemini", "gemini/gemini-3.8-flash"), ("openrouter", "openrouter/some/judge")],
+)
+def test_the_suite_judge_follows_the_eval_judge_model_route(
+    mocker: MockerFixture, monkeypatch: pytest.MonkeyPatch, provider: str, model: str
+) -> None:
+    """Hosted judges pass their model name through without changing OpenAI routing."""
+    for name in _OPENAI_ENV_VARS:
+        monkeypatch.setenv(name, f"existing-{name}")
+
+    def check_env(**kwargs: object) -> None:
+        assert {name: os.environ[name] for name in _OPENAI_ENV_VARS} == {
+            name: f"existing-{name}" for name in _OPENAI_ENV_VARS
+        }
+
     run_tests = mocker.patch("opik.run_tests", create=True)
+    run_tests.side_effect = check_env
     mocker.patch("evals.harness.datasets.sync_regression_cases")
     mocker.patch("evals.harness.test_suite.load_cases", return_value=[_case("a")])
-    mocker.patch("evals.harness.test_suite.judge_provider", return_value="openrouter")
-    mocker.patch("evals.harness.test_suite.judge_model", return_value="openrouter/some/judge")
+    mocker.patch("evals.harness.test_suite.judge_provider", return_value=provider)
+    mocker.patch("evals.harness.test_suite.judge_model", return_value=model)
 
     run_test_suite(client=mocker.Mock())
 
-    assert run_tests.call_args.kwargs["model"] == "openrouter/some/judge"
+    assert run_tests.call_args.kwargs["model"] == model
 
 
-def test_a_modal_judge_route_is_refused_before_anything_is_synced_or_billed(mocker):
-    """Opik's suite judge takes a bare model name — a modal judge (base url + proxy headers) cannot ride
-    it, so the run stops up front and names both ways out."""
+@pytest.fixture
+def modal_judge(mocker: MockerFixture, monkeypatch: pytest.MonkeyPatch) -> None:
+    mocker.patch("evals.harness.test_suite.judge_provider", return_value="modal")
+    mocker.patch("evals.harness.test_suite.judge_model", return_value="openai/example-judge")
+    monkeypatch.setattr(settings, "modal_endpoint_url", "http://judge.example:8000")
+    monkeypatch.setattr(settings, "modal_proxy_token_id", SecretStr(""))
+    monkeypatch.setattr(settings, "modal_proxy_token_secret", SecretStr(""))
+
+
+@pytest.mark.parametrize("preconfigured", [False, True], ids=["absent", "preconfigured"])
+@pytest.mark.parametrize("raises", [False, True], ids=["returns", "raises"])
+def test_keyless_modal_judge_scopes_openai_environment_to_run_tests(
+    mocker: MockerFixture,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    modal_judge: None,
+    preconfigured: bool,
+    raises: bool,
+) -> None:
+    caplog.set_level(logging.DEBUG)
+    original_key = "test-existing-openai-key"
+    original = {
+        "OPENAI_API_BASE": "https://original.example/v1",
+        "OPENAI_BASE_URL": "https://higher-priority.example/v1",
+        "OPENAI_API_KEY": original_key,
+    }
+    if preconfigured:
+        for name, value in original.items():
+            monkeypatch.setenv(name, value)
+    else:
+        for name in original:
+            monkeypatch.delenv(name, raising=False)
+
+    before = {name: os.environ.get(name) for name in original}
+    seen: dict[str, str | None] = {}
+    surfaces = mocker.Mock()
+    result = mocker.Mock()
+
+    def sync_cases(*args: object, **kwargs: object) -> object:
+        assert {name: os.environ.get(name) for name in original} == before
+        return surfaces
+
+    def call_run_tests(**kwargs: object) -> object:
+        seen.update({name: os.environ.get(name) for name in original})
+        if raises:
+            raise RuntimeError("Opik failed")
+        return result
+
+    run_tests = mocker.patch("opik.run_tests", side_effect=call_run_tests)
+    mocker.patch("evals.harness.datasets.sync_regression_cases", side_effect=sync_cases)
+    mocker.patch("evals.harness.test_suite.load_cases", return_value=[_case("a")])
+    client = mocker.Mock()
+
+    if raises:
+        with pytest.raises(RuntimeError, match="Opik failed"):
+            run_test_suite(client=client)
+    else:
+        assert run_test_suite(client=client).result is result
+
+    assert run_tests.call_args.kwargs["model"] == "openai/example-judge"
+    assert seen == {
+        "OPENAI_API_BASE": "http://judge.example:8000/v1",
+        "OPENAI_BASE_URL": "http://judge.example:8000/v1",
+        "OPENAI_API_KEY": "modal-proxy",
+    }
+    assert {name: os.environ.get(name) for name in original} == before
+    assert original_key not in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("token_id", "token_secret"), [("wk-id", ""), ("", "ws-secret"), ("wk-id", "ws-secret")]
+)
+def test_a_modal_judge_with_proxy_tokens_is_refused_before_anything_is_synced_or_billed(
+    mocker: MockerFixture,
+    monkeypatch: pytest.MonkeyPatch,
+    modal_judge: None,
+    token_id: str,
+    token_secret: str,
+) -> None:
+    """Either token requires proxy headers, which a bare model name cannot carry."""
     run_tests = mocker.patch("opik.run_tests", create=True)
     sync = mocker.patch("evals.harness.datasets.sync_regression_cases")
     mocker.patch("evals.harness.test_suite.load_cases", return_value=[_case("a")])
-    mocker.patch("evals.harness.test_suite.judge_provider", return_value="modal")
+    monkeypatch.setattr(settings, "modal_proxy_token_id", SecretStr(token_id))
+    monkeypatch.setattr(settings, "modal_proxy_token_secret", SecretStr(token_secret))
 
     with pytest.raises(SuiteJudgeRouteError, match="EVAL_JUDGE_PROVIDER=gemini") as excinfo:
         run_test_suite(client=mocker.Mock())
 
-    assert "eval-regression-dataset" in str(excinfo.value)
+    message = str(excinfo.value)
+    assert "proxy headers" in message
+    assert "base url" not in message
+    assert "unauthenticated endpoint" in message
+    assert "EVAL_JUDGE_PROVIDER=openrouter" in message
+    sync.assert_not_called()
+    run_tests.assert_not_called()
+
+
+def test_a_keyless_modal_judge_requires_an_endpoint_before_sync(
+    mocker: MockerFixture, monkeypatch: pytest.MonkeyPatch, modal_judge: None
+) -> None:
+    run_tests = mocker.patch("opik.run_tests")
+    sync = mocker.patch("evals.harness.datasets.sync_regression_cases")
+    monkeypatch.setattr(settings, "modal_endpoint_url", "")
+
+    with pytest.raises(SuiteJudgeRouteError, match="set MODAL_ENDPOINT_URL"):
+        run_test_suite(client=mocker.Mock())
+
     sync.assert_not_called()
     run_tests.assert_not_called()
 

@@ -16,6 +16,7 @@ _PROVIDER_ENV_VARS = (
     "OPENROUTER_MODEL",
     "MODAL_ENDPOINT_URL",
     "MODAL_ENDPOINT_MODEL",
+    "MODAL_REASONING_EFFORT",
     "MODAL_PROXY_TOKEN_ID",
     "MODAL_PROXY_TOKEN_SECRET",
 )
@@ -167,7 +168,7 @@ def test_module_singleton_is_settings_instance():
     assert isinstance(singleton, Settings)
 
 
-def test_provider_defaults(monkeypatch):
+def test_provider_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
     for var in _PROVIDER_ENV_VARS:
         monkeypatch.delenv(var, raising=False)
     s = Settings(_env_file=None)
@@ -175,6 +176,7 @@ def test_provider_defaults(monkeypatch):
     assert s.openrouter_model == "openrouter/free"
     assert s.modal_endpoint_model == "Qwen/Qwen3.6-35B-A3B-FP8"
     assert s.modal_endpoint_url == ""
+    assert s.modal_reasoning_effort == ""
     assert s.openrouter_api_key.get_secret_value() == ""
     assert s.modal_proxy_token_id.get_secret_value() == ""
     assert s.modal_proxy_token_secret.get_secret_value() == ""
@@ -193,12 +195,13 @@ def test_llm_provider_rejects_unknown_value(monkeypatch):
         Settings(_env_file=None)
 
 
-def test_reads_provider_vars_from_process_env(monkeypatch):
+def test_reads_provider_vars_from_process_env(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("LLM_PROVIDER", "openrouter")
     monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-123")
     monkeypatch.setenv("OPENROUTER_MODEL", "meta-llama/llama-3.3-70b-instruct:free")
     monkeypatch.setenv("MODAL_ENDPOINT_URL", "https://example.modal.run")
     monkeypatch.setenv("MODAL_ENDPOINT_MODEL", "zai-org/GLM-5.2-FP8")
+    monkeypatch.setenv("MODAL_REASONING_EFFORT", "low")
     monkeypatch.setenv("MODAL_PROXY_TOKEN_ID", "wk-abc")
     monkeypatch.setenv("MODAL_PROXY_TOKEN_SECRET", "ws-xyz")
     s = Settings(_env_file=None)
@@ -207,11 +210,14 @@ def test_reads_provider_vars_from_process_env(monkeypatch):
     assert s.openrouter_model == "meta-llama/llama-3.3-70b-instruct:free"
     assert s.modal_endpoint_url == "https://example.modal.run"
     assert s.modal_endpoint_model == "zai-org/GLM-5.2-FP8"
+    assert s.modal_reasoning_effort == "low"
     assert s.modal_proxy_token_id.get_secret_value() == "wk-abc"
     assert s.modal_proxy_token_secret.get_secret_value() == "ws-xyz"
 
 
-def test_loads_provider_vars_from_a_dotenv_file(tmp_path, monkeypatch):
+def test_loads_provider_vars_from_a_dotenv_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     for var in _PROVIDER_ENV_VARS:
         monkeypatch.delenv(var, raising=False)
     env = tmp_path / ".env"
@@ -221,6 +227,7 @@ def test_loads_provider_vars_from_a_dotenv_file(tmp_path, monkeypatch):
         "OPENROUTER_MODEL=meta-llama/llama-3.3-70b-instruct:free\n"
         "MODAL_ENDPOINT_URL=https://dotenv.modal.run\n"
         "MODAL_ENDPOINT_MODEL=Qwen/Qwen3.6-35B-A3B-FP8\n"
+        "MODAL_REASONING_EFFORT=high\n"
         "MODAL_PROXY_TOKEN_ID=wk-dotenv\n"
         "MODAL_PROXY_TOKEN_SECRET=ws-dotenv\n"
     )
@@ -230,6 +237,7 @@ def test_loads_provider_vars_from_a_dotenv_file(tmp_path, monkeypatch):
     assert s.openrouter_model == "meta-llama/llama-3.3-70b-instruct:free"
     assert s.modal_endpoint_url == "https://dotenv.modal.run"
     assert s.modal_endpoint_model == "Qwen/Qwen3.6-35B-A3B-FP8"
+    assert s.modal_reasoning_effort == "high"
     assert s.modal_proxy_token_id.get_secret_value() == "wk-dotenv"
     assert s.modal_proxy_token_secret.get_secret_value() == "ws-dotenv"
 

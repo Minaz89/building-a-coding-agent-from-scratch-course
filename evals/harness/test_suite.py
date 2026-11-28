@@ -24,14 +24,16 @@ Opik's native suite versions (``v1``, ``v2``…) keep every earlier item set rea
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable
+import os
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from decode.config.settings import settings
-from evals.harness.judges import judge_model, judge_provider
+from evals.harness.judges import MODAL_PROXY_PLACEHOLDER_API_KEY, judge_model, judge_provider
 from evals.harness.regression import make_regression_task_fn
 from evals.regression.loader import load_cases, runnable_cases, select_cases
 
@@ -72,12 +74,11 @@ class SuitePassRateError(Exception):
 
 
 class SuiteJudgeRouteError(Exception):
-    """The judge route cannot ride the Test Suite's assertion judge (a ``modal`` judge, ADR-0022 §7).
+    """The Test Suite's ``modal`` judge endpoint is missing or configured with proxy tokens.
 
-    ``opik.run_tests`` hands its ``LLMJudge`` a bare LiteLLM model NAME (``models_factory.get``), so
-    the endpoint ``base_url`` + Modal proxy headers a modal judge needs have nowhere to ride — unlike
-    the G-Eval judges of surface (a), which take a pre-built :class:`~evals.harness.judges.ModalJudgeModel`.
-    Raised before anything is synced or billed, with the two ways out in the message.
+    ``opik.run_tests`` takes a bare model name, which cannot carry Modal proxy headers. Use an
+    unauthenticated endpoint or set ``EVAL_JUDGE_PROVIDER`` to ``gemini`` or ``openrouter``.
+    Raised before syncing or billing.
     """
 
 
@@ -115,6 +116,28 @@ def make_suite_task_fn(
     return suite_task
 
 
+@contextmanager
+def _modal_suite_judge_environment(endpoint_url: str) -> Iterator[None]:
+    """Route Opik's bare model name through LiteLLM's OpenAI env settings for one suite call."""
+    base_url = f"{endpoint_url}/v1"
+    overrides = {
+        "OPENAI_API_BASE": base_url,
+        # LiteLLM checks OPENAI_BASE_URL before OPENAI_API_BASE.
+        "OPENAI_BASE_URL": base_url,
+        "OPENAI_API_KEY": MODAL_PROXY_PLACEHOLDER_API_KEY,
+    }
+    previous = {name: os.environ.get(name) for name in overrides}
+    try:
+        os.environ.update(overrides)
+        yield
+    finally:
+        for name, value in previous.items():
+            if value is None:
+                os.environ.pop(name, None)
+            else:
+                os.environ[name] = value
+
+
 def run_test_suite(
     *,
     case_id: str | None = None,
@@ -134,20 +157,28 @@ def run_test_suite(
 
     The assertion judge runs on :func:`~evals.harness.judges.judge_model` — the same
     ``EVAL_JUDGE_PROVIDER`` / ``EVAL_JUDGE_MODEL`` routing surface (a) uses — passed to ``run_tests``
-    as its ``model``; left unset, Opik would silently grade on its own default (``gpt-5-nano``, an
-    ``OPENAI_API_KEY`` this project never configures). A ``modal`` judge route raises
-    :class:`SuiteJudgeRouteError` up front (see its docstring).
+    as its ``model``. A ``modal`` suite judge requires an unauthenticated endpoint (ADR-0022 §19).
     """
     import opik
 
     from evals.harness.datasets import sync_regression_cases
 
-    if judge_provider() == "modal":
-        raise SuiteJudgeRouteError(
-            "the Test Suite's assertion judge takes a bare model name and cannot carry a Modal "
-            "endpoint's base url + proxy headers. Run it with EVAL_JUDGE_PROVIDER=gemini (or "
-            "openrouter), or use `make eval-regression-dataset`, whose G-Eval judges do run on modal."
-        )
+    modal_endpoint_url = settings.modal_endpoint_url if judge_provider() == "modal" else None
+    if modal_endpoint_url is not None:
+        if (
+            settings.modal_proxy_token_id.get_secret_value()
+            or settings.modal_proxy_token_secret.get_secret_value()
+        ):
+            raise SuiteJudgeRouteError(
+                "the Test Suite's assertion judge takes a bare model name and cannot carry Modal "
+                "proxy headers. Use an unauthenticated endpoint or set EVAL_JUDGE_PROVIDER=gemini "
+                "or EVAL_JUDGE_PROVIDER=openrouter."
+            )
+        if not modal_endpoint_url.strip():
+            raise SuiteJudgeRouteError(
+                "set MODAL_ENDPOINT_URL to the bare URL of an unauthenticated endpoint for the "
+                "Test Suite's modal judge."
+            )
     all_cases = load_cases()
     selected = runnable_cases(select_cases(all_cases, case_id=case_id, difficulty=difficulty))
     if not selected:
@@ -160,13 +191,20 @@ def run_test_suite(
     surfaces = sync_regression_cases(selected, client=client)
     task = make_suite_task_fn({case.id: case for case in all_cases})
     report_path = suite_report_path(surfaces.suite_version)
-    result = opik.run_tests(
-        test_suite=surfaces.suite,
-        task=task,
-        worker_threads=1,
-        model=judge_model(),
-        report_output_path=str(report_path),
+    model = judge_model()
+    judge_environment = (
+        _modal_suite_judge_environment(modal_endpoint_url)
+        if modal_endpoint_url is not None
+        else nullcontext()
     )
+    with judge_environment:
+        result = opik.run_tests(
+            test_suite=surfaces.suite,
+            task=task,
+            worker_threads=1,
+            model=model,
+            report_output_path=str(report_path),
+        )
     return SuiteRun(suite_version=surfaces.suite_version, result=result, report_path=report_path)
 
 

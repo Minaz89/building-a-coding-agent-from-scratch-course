@@ -326,7 +326,9 @@ changes a decision, and each is where a reader should look when the text and the
   scored 0 by the judge, so one over-budget run counts twice. All of it is
   [`tasks/168-regression-cases-that-outgrew-their-budget.md`](../../tasks/168-regression-cases-that-outgrew-their-budget.md).
 
-## Amendment (2026-09-15) — §14, the two spend axes on the experiment row
+## Amendments
+
+### Amendment (2026-09-15) — §14, the two spend axes on the experiment row
 
 **Context.** §6 put one money figure on the row (`mean_cost_usd`, `success_per_dollar`), fed by
 `observability/cost.py`'s honesty rule: a catalog price, else configured per-token rates, else
@@ -364,7 +366,7 @@ one, and is left open.
 new required fields; six new names on every Benchmark Job's experiment row (13 in all). Runbook:
 `running_the_code/05_evals.md` §2 "Comparing models and providers".
 
-## Amendment (2026-09-17) — §15, clean Opik names; Opik versions the content
+### Amendment (2026-09-17) — §15, clean Opik names; Opik versions the content
 
 **Context.** §6 and §8 put the version in the Opik title: `decode-benchmark-v2`,
 `decode-regression-v2`, and `decode-regression-suite-<8 hex>` over the synced cases' checksums. The
@@ -389,7 +391,7 @@ readable (`get_version_view`).
 its slice; a full `python -m evals sync` widens it back. Old experiments lost their datasets when the
 workspace was wiped and re-synced under these names on 2026-09-17.
 
-## Amendment (2026-09-17) — §16, the online track is deleted
+### Amendment (2026-09-17) — §16, the online track is deleted
 
 **Status:** Accepted. Supersedes §13 and ADR-0017 §10.
 
@@ -402,7 +404,7 @@ already feeds live failures back into the second. With the rule gone, `mine` los
 `eval_keys_missing` loses `require_agent` (the online judge was its only caller); `live_project_name`
 moves to `evals/harness/mine.py`.
 
-## Amendment (2026-09-22) — §17, the pin lifted again; kitaru skills installed, not vendored
+### Amendment (2026-09-22) — §17, the pin lifted again; kitaru skills installed, not vendored
 
 **Status:** Accepted. Amends §12.
 
@@ -415,7 +417,7 @@ installs the current ones with `npx skills add zenml-io/kitaru-skills`
 ([06](../../running_the_code/06_evals_replays.md) §0), so they track the kitaru release instead of a
 stale vendored copy. `manual-e2e-qa` is this repo's own skill and stays committed.
 
-## Amendment (2026-09-22) — §18, `KITARU_API_URL` loads from `.env`
+### Amendment (2026-09-22) — §18, `KITARU_API_URL` loads from `.env`
 
 **Status:** Accepted. Amends ADR-0019 §3 ("decode owns no url/key settings") and §11's "export it".
 
@@ -431,3 +433,17 @@ trials get it for free: `child_env` already exports every set `Settings` field. 
 (`kitaru status`, `kitaru worker start`, …) is kitaru's code and still resolves `--server` >
 exported env > login store; a Worker's shell sources `.env` anyway, because the `decode run` it
 spawns starts in a Harness Home with no `.env` of its own.
+
+### Amendment (2026-11-28) — §19, keyless OpenAI-compatible Test Suite judges
+
+**Status:** Accepted. Amends §8.
+
+`opik.run_tests` takes a model name, which cannot carry Modal proxy headers. A `modal` suite judge
+can use an unauthenticated endpoint when both proxy tokens are empty. If either token is set,
+the suite stops before syncing and directs the operator to use an unauthenticated endpoint or a
+`gemini` or `openrouter` judge.
+
+For the duration of `opik.run_tests`, set LiteLLM's `OPENAI_API_BASE` and its higher-priority alias
+`OPENAI_BASE_URL` to `{MODAL_ENDPOINT_URL}/v1` and `OPENAI_API_KEY` to a placeholder. Restore each
+variable's previous value or absence when the call exits, including on error. G-Eval keeps using
+its pre-built `ModalJudgeModel` for proxy headers and the Qwen `extra_body` and logprob workarounds.

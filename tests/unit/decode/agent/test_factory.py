@@ -10,6 +10,7 @@ request is issued just by building the agent — every provider constructs offli
 
 import inspect
 import json
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -27,6 +28,7 @@ from pydantic_ai.messages import (
     ToolCallPart,
     UserPromptPart,
 )
+from pydantic_ai.models import ModelRequestParameters
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 from pydantic_ai.models.google import GoogleModel
 from pydantic_ai.models.openai import OpenAIChatModel
@@ -34,6 +36,7 @@ from pydantic_ai.models.test import TestModel
 from pydantic_ai.providers.google import GoogleProvider
 from pydantic_ai.providers.openai import OpenAIProvider
 from pydantic_ai.providers.openrouter import OpenRouterProvider
+from pytest_mock import MockerFixture
 
 from decode.agent import factory
 from decode.agent.deps import AgentDeps
@@ -715,6 +718,76 @@ def test_modal_unauthenticated_client_has_no_modal_headers_and_placeholder_api_k
     assert "Modal-Key" not in headers
     assert "Modal-Secret" not in headers
     assert client.api_key == "EMPTY"
+
+
+@pytest.mark.parametrize("effort", ["", "low"], ids=["default", "low"])
+async def test_modal_reasoning_effort_on_the_wire(mocker: MockerFixture, effort: str) -> None:
+    """Use the real factory and OpenAI Chat serializer with an in-memory HTTP transport."""
+    _patch_provider(mocker, "modal", modal_authenticated=False)
+    mocker.patch.object(
+        factory, "settings", factory.settings.model_copy(update={"modal_reasoning_effort": effort})
+    )
+    requests: list[bytes] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request.content)
+        return httpx.Response(
+            200,
+            json={
+                "id": "chatcmpl-modal",
+                "object": "chat.completion",
+                "created": 1_700_000_000,
+                "model": "openai/gpt-oss-120b",
+                "choices": [
+                    {
+                        "index": 0,
+                        "message": {"role": "assistant", "content": "ok"},
+                        "finish_reason": "stop",
+                    }
+                ],
+            },
+        )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http_client:
+        mocker.patch.object(factory, "AsyncOpenAI", partial(AsyncOpenAI, http_client=http_client))
+        model = _build_model()
+        await model.request(
+            [ModelRequest(parts=[UserPromptPart("hi")])], None, ModelRequestParameters()
+        )
+
+    assert len(requests) == 1
+    if effort:
+        assert json.loads(requests[0])["reasoning_effort"] == "low"
+    else:
+        assert requests[0] == (
+            b'{"messages":[{"role":"user","content":"hi"}],'
+            b'"model":"openai/gpt-oss-120b","stream":false}'
+        )
+
+
+@pytest.mark.parametrize(
+    ("provider", "effort", "expected_settings"),
+    [
+        ("modal", "", None),
+        ("modal", "low", {"openai_reasoning_effort": "low"}),
+        ("gemini", "low", None),
+        ("openrouter", "low", None),
+    ],
+)
+def test_reasoning_effort_is_a_modal_only_model_setting(
+    mocker: MockerFixture, provider: str, effort: str, expected_settings: dict[str, str] | None
+) -> None:
+    expected_cls, expected_system, expected_name = _patch_provider(mocker, provider)
+    mocker.patch.object(
+        factory, "settings", factory.settings.model_copy(update={"modal_reasoning_effort": effort})
+    )
+
+    model = _build_model()
+
+    assert isinstance(model, expected_cls)
+    assert model.system == expected_system
+    assert model.model_name == expected_name
+    assert model.settings == expected_settings
 
 
 async def test_modal_tool_definitions_never_carry_the_strict_flag_on_the_wire(tmp_path, mocker):

@@ -43,23 +43,31 @@ EVAL_JUDGE_PROVIDER=gemini  make eval-regression-suite    # modal-served agent, 
 EVAL_JUDGE_PROVIDER=modal   make eval-regression-dataset  # G-Eval judges on your own endpoint, no per-token cost
 ```
 
-The Test Suite's assertion judge is the one place a `modal` judge cannot go: `opik.run_tests` hands
-its `LLMJudge` a bare model name, with nowhere for the endpoint base url + proxy headers to ride, so
-`make eval-regression-suite` refuses a modal judge route up front and asks for `EVAL_JUDGE_PROVIDER=gemini`
-(or `openrouter`). Left unrouted, Opik would grade on its own default (`gpt-5-nano`, an `OPENAI_API_KEY`
-this project never configures) — the suite always passes our judge model explicitly.
+For a keyless OpenAI-compatible endpoint, set `LLM_PROVIDER=modal`, `MODAL_ENDPOINT_URL` to the bare
+base URL, and `MODAL_ENDPOINT_MODEL` to the agent model. Leave both `MODAL_PROXY_TOKEN_ID` and
+`MODAL_PROXY_TOKEN_SECRET` empty. Set `COMPACTION_CONTEXT_WINDOW_TOKENS` explicitly to the agent's
+input window because the keyless proxy does not publish context-window metadata. Optionally set
+`MODAL_REASONING_EFFORT` to a value the agent model supports, such as `low`.
+
+Set `EVAL_JUDGE_PROVIDER=modal` and choose a different, stronger model on the same endpoint with
+`EVAL_JUDGE_MODEL`, for example `openai/gpt-6.2-sol` for a `gpt-6-luna` agent. The Test Suite's
+assertion judge supports `modal` only on unauthenticated endpoints. Decode supplies the endpoint
+and placeholder key to LiteLLM during `opik.run_tests`. Opik takes a bare model name, so either
+proxy token causes the suite to stop up front. For a proxy-authenticated agent endpoint, set
+`EVAL_JUDGE_PROVIDER=gemini` or `EVAL_JUDGE_PROVIDER=openrouter` for the suite.
 
 When the two providers differ, `make eval-benchmark` / `make eval-regression-dataset` want **both** keys —
 one guard serves the benchmark (agent only) and the gate (agent *and* judge), so it asks for
 everything the run might call.
 
-**What a `modal` judge gives up.** decode's Modal Auto Endpoint (SGLang + DFLASH speculative
+**G-Eval on `modal`.** decode's Modal Auto Endpoint (SGLang + DFLASH speculative
 decoding) refuses `return_logprob`, so the judge model hides `logprobs`/`top_logprobs` and G-Eval
 takes its non-logprob parse path — it reads the score out of the JSON the judge returns instead of
 weighting it by token probabilities. It also switches Qwen's thinking off
 (`chat_template_kwargs.enable_thinking=false`), because a thinking judge spends minutes restating
 the rubric before the one line G-Eval parses, and runs under a 300 s timeout instead of opik's 60 s
-default. Consequence worth remembering: **scores from a logprob judge and a non-logprob judge are
+default. The Qwen-specific `extra_body` and logprob workarounds apply only to G-Eval.
+Consequence worth remembering: **scores from a logprob judge and a non-logprob judge are
 not directly comparable** — a modal judge's numbers are a baseline for *itself*, so don't read a
 gemini-judged gate against a modal-judged one and call the delta a regression.
 

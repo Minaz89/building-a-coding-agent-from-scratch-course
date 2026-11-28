@@ -1,7 +1,7 @@
 ---
 id: 173-evals-on-keyless-openai-compatible-endpoint
 feature: evals-v2
-status: pending
+status: in-progress
 ---
 
 # Run the Test Suite judge and set reasoning effort on a keyless OpenAI-compatible endpoint
@@ -28,7 +28,7 @@ judges already run against a keyless local one with no code change (`LLM_PROVIDE
    stated effort.
 
 ## Acceptance criteria
-- [ ] AC1 — Suite judge on a keyless endpoint. With `judge_provider() == "modal"` and BOTH proxy
+- [x] AC1 — Suite judge on a keyless endpoint. With `judge_provider() == "modal"` and BOTH proxy
       tokens empty, `run_suite` no longer raises: for the duration of the `opik.run_tests` call
       (and only then) the process environment carries `OPENAI_API_BASE={modal_endpoint_url}/v1` and
       a non-empty placeholder `OPENAI_API_KEY`, and `run_tests` receives `model=judge_model()`.
@@ -37,26 +37,26 @@ judges already run against a keyless local one with no code change (`LLM_PROVIDE
       Unit tests in `tests/unit/evals/harness/test_test_suite.py` with a stubbed `opik.run_tests`
       that records the environment it saw: set-during, restored-after, restored-on-exception,
       pre-existing value preserved.
-- [ ] AC2 — Authenticated endpoints are still refused, up front. With either proxy token set and a
+- [x] AC2 — Authenticated endpoints are still refused, up front. With either proxy token set and a
       modal judge, `SuiteJudgeRouteError` is raised before anything is synced or billed; its message
       and docstring say the real reason (proxy headers cannot ride a model name) and the ways out
       (an unauthenticated endpoint, or `EVAL_JUDGE_PROVIDER=gemini` / `openrouter`). Existing tests
       for the refusal are updated to the narrowed condition, not deleted.
-- [ ] AC3 — Reasoning effort. New setting `modal_reasoning_effort: str = ""`
+- [x] AC3 — Reasoning effort. New setting `modal_reasoning_effort: str = ""`
       (`MODAL_REASONING_EFFORT`, documented in `.env.example`). Empty (the default): the agent's
       request is byte-for-byte what it is today — no `reasoning_effort` key at all. Non-empty: the
       modal route's agent model sends that value as `reasoning_effort` (pydantic-ai's
       `openai_reasoning_effort` model setting — confirm against the installed version). Gemini and
       OpenRouter routes are untouched. Unit tests in `tests/unit/decode/agent/test_factory.py`
       (unset → absent; set → present; other providers unaffected) and `test_settings.py`.
-- [ ] AC4 — Docs. `evals/README.md` (the paragraph that says a modal judge cannot run the suite),
+- [x] AC4 — Docs. `evals/README.md` (the paragraph that says a modal judge cannot run the suite),
       `running_the_code/05_evals.md` and `.env.example` describe: the keyless OpenAI-compatible
       setup (agent + judge env), that the suite judge works only on an unauthenticated endpoint,
       that such an endpoint has no context-window probe so `COMPACTION_CONTEXT_WINDOW_TOKENS` must
       be set explicitly, that the judge model should be a different and stronger model than the
       agent (`EVAL_JUDGE_MODEL`), and that the Qwen-specific `extra_body` / logprob workarounds do
       not ride the suite judge. ADR-0022 gets an Amendment recording the narrowed refusal.
-- [ ] AC5 — `make unit-tests` green; `filterwarnings = ["error"]` untouched;
+- [x] AC5 — `make unit-tests` green; `filterwarnings = ["error"]` untouched;
       `evals/regression/thresholds.py` byte-identical; `evals/harness/judges.py` behaviour unchanged
       (G-Eval judges keep their pre-built `ModalJudgeModel`).
 - [ ] AC6 — [LIVE] On a keyless endpoint, `python -m evals suite --case smoke-read-tool` runs to a
@@ -101,3 +101,20 @@ private `models_factory._MODEL_CACHE` with a `ModalJudgeModel` — works today, 
 private cache key — or (b) exporting them process-wide, which would silently redirect any other
 `openai/…` LiteLLM call. The agent itself is unaffected by the two variables: it builds an explicit
 `AsyncOpenAI(base_url=…)` client.
+
+### [SWE] 2026-11-28 21:30 — AC1–AC5 implemented; AC6 (live) open
+- **AC1** `run_test_suite` wraps `opik.run_tests` in `_modal_suite_judge_environment`: for a modal
+  judge with both proxy tokens empty it sets `OPENAI_API_BASE`, `OPENAI_BASE_URL` and a placeholder
+  `OPENAI_API_KEY` for that call only and restores each to its previous value or absence, also on
+  an exception. `OPENAI_BASE_URL` is set too because LiteLLM 1.80.17 reads it BEFORE
+  `OPENAI_API_BASE`, so a pre-existing value would have shadowed the route.
+- **AC2** either proxy token set → `SuiteJudgeRouteError` before sync, with the real reason. Beyond
+  the AC: a blank `MODAL_ENDPOINT_URL` is also refused up front, so LiteLLM never gets a bare `/v1`.
+- **AC3** `MODAL_REASONING_EFFORT` (default empty) → `openai_reasoning_effort` on the modal agent
+  model only; empty keeps `settings=None`. It is a free string: the endpoint decides what it accepts.
+- **AC4** `evals/README.md`, `running_the_code/05_evals.md`, `.env.example`, ADR-0022 amendment.
+- **AC5** `ruff format --check` + `ruff check` clean; unit 3051 passed / 1 skipped; integration
+  80 passed / 34 skipped; `thresholds.py` and `judges.py` untouched.
+- **Mutation check:** no restore of the environment → 4 tests fail; refusal only when BOTH tokens
+  are set → 2 fail; effort not passed to the model → 2 fail.
+- **Open:** AC6 needs a live suite run and one `decode run` with `MODAL_REASONING_EFFORT=low`.

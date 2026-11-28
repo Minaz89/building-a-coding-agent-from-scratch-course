@@ -111,6 +111,7 @@ class Settings(BaseSettings):
     modal_endpoint_url: str = ""
     # More on supported models: running_the_code/02_modal_endpoints.md
     modal_endpoint_model: str = "Qwen/Qwen3.6-35B-A3B-FP8"
+    modal_reasoning_effort: str = ""  # Optional, passed through to the endpoint's agent model.
     modal_proxy_token_id: SecretStr = SecretStr("")  # Modal-Key: wk-... request header
     modal_proxy_token_secret: SecretStr = SecretStr("")  # Modal-Secret: ws-... request header
 

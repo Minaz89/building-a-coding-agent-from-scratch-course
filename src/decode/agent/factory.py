@@ -11,14 +11,15 @@ See ADR-0002 §1-2 and ADR-0005 (provider construction facts live on :func:`_bui
 from __future__ import annotations
 
 import logging
-from typing import Literal
+from typing import Literal, cast
 
 from openai import AsyncOpenAI
+from openai.types.shared import ReasoningEffort
 from pydantic_ai import Agent, DeferredToolRequests, RunContext
 from pydantic_ai.agent import AgentRetries
 from pydantic_ai.models import Model
 from pydantic_ai.models.google import GoogleModel
-from pydantic_ai.models.openai import OpenAIChatModel
+from pydantic_ai.models.openai import OpenAIChatModel, OpenAIChatModelSettings
 from pydantic_ai.profiles import ModelProfile, merge_profile
 from pydantic_ai.profiles.openai import OpenAIModelProfile
 from pydantic_ai.providers.google import GoogleProvider
@@ -112,10 +113,15 @@ def _build_model(*, model: str | None = None) -> Model:
         else:
             # --unauthenticated endpoint: no Modal headers; placeholder api_key (SDK needs non-empty).
             client = AsyncOpenAI(base_url=base_url, api_key="EMPTY")
+        model_settings: OpenAIChatModelSettings | None = None
+        if effort := settings.modal_reasoning_effort:
+            # The OpenAI-compatible endpoint decides which effort strings it accepts.
+            model_settings = {"openai_reasoning_effort": cast(ReasoningEffort, effort)}
         return OpenAIChatModel(
             model or settings.modal_endpoint_model,
             provider=OpenAIProvider(openai_client=client),
             profile=_modal_profile,
+            settings=model_settings,
         )
     raise ValueError(f"unsupported llm_provider: {provider!r}")
 
