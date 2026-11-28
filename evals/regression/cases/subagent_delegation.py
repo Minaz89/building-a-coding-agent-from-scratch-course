@@ -7,9 +7,9 @@ plus its caller) and the prompt asks how the configuration is loaded. The run pa
 tool WAS spawned. Runs under the default ``BYPASS`` gate — spawning a read-only child needs no
 approval, and the child itself runs BYPASS with a narrowed read-only toolset (ADR-0013 §5).
 
-The request cap is generous because the parent AND its child both draw from the same model-request
-budget (the ``agent`` tool re-enters the same agent, ADR-0013 §6): a parent spawn leg + a parent
-finish leg + the child's own legs.
+The request cap counts the PARENT's requests only: a spawn leg and a finish leg, plus whatever it
+does around them. The ``agent`` tool re-enters the same agent (ADR-0013 §6), but the eval driver
+tells a child's requests apart and reports them as ``subagent_request_count`` (task 177).
 """
 
 from __future__ import annotations

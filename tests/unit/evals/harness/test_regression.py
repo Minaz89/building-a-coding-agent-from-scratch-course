@@ -134,6 +134,7 @@ def test_payload_labels_usage_reported(
 
     assert payload["usage_reported"] is (reported is not False)
     assert (payload["input_tokens"], payload["output_tokens"]) == (input_tokens, output_tokens)
+    assert payload["subagent_request_count"] == 0
 
 
 def test_seeded_responses_do_not_cap_one_request() -> None:
@@ -172,6 +173,7 @@ def test_payload_keeps_every_regression_field_and_adds_tool_result_and_denied() 
             ),
         ],
         request_count=2,
+        subagent_request_count=7,
     )
     case = _read_case()
     payload = _payload(
@@ -184,6 +186,7 @@ def test_payload_keeps_every_regression_field_and_adds_tool_result_and_denied() 
             {"name": "read", "args": {"path": _NOTES}, "result": "stop", "denied": True}
         ],
         "steps": 2,
+        "subagent_request_count": 7,
         "input_tokens": 7,
         "output_tokens": 2,
         "usage_reported": True,

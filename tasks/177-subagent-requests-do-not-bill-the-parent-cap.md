@@ -1,7 +1,7 @@
 ---
 id: 177-subagent-requests-do-not-bill-the-parent-cap
 feature: evals-v2
-status: pending
+status: in-progress
 ---
 
 # A subagent's model requests must not count against the parent run's request cap
@@ -36,19 +36,19 @@ is the PARENT's budget, the thing `MaxStepsMetric` grades (`steps` already count
 only). Fix it in the eval harness; product code under `src/` does not change.
 
 ## Acceptance criteria
-- [ ] AC1 — The wrapper tells parent from child. `_RequestCappedModel` attributes each
+- [x] AC1 — The wrapper tells parent from child. `_RequestCappedModel` attributes each
       `request_stream` call to the parent or to a subagent using the `run_context` it already
       receives (the parent run's `deps` object is the one the driver built; a child run carries the
       fresh `AgentDeps` `_run_attempt` builds). A call with no usable run context counts as the
       parent's (today's behaviour). State in the log exactly which attribute is compared and why it
       cannot misattribute (identity of the deps object, not a persona name).
-- [ ] AC2 — Only parent requests are capped and counted. `request_count`, the stop-text
+- [x] AC2 — Only parent requests are capped and counted. `request_count`, the stop-text
       substitution, `last_output` and `provider_usages` are driven by parent requests only. A child
       request always reaches the wrapped model and never receives the stop text from this wrapper.
-- [ ] AC3 — Child requests are visible. The run record and the regression payload carry
+- [x] AC3 — Child requests are visible. The run record and the regression payload carry
       `subagent_request_count: int` (0 when no child ran). No metric reads it yet; it exists so a
       heavy fan-out is not invisible in the experiment table.
-- [ ] AC4 — Unit tests, offline with scripted models, in `tests/unit/evals/harness/test_driver.py`:
+- [x] AC4 — Unit tests, offline with scripted models, in `tests/unit/evals/harness/test_driver.py`:
       (a) a parent that calls the real `agent` tool whose children make more requests than the cap
       still gets its real final answer, `request_count` equals the parent's requests, `capped` is
       False, `subagent_request_count` equals the children's requests; (b) a parent that itself
@@ -56,11 +56,11 @@ only). Fix it in the eval harness; product code under `src/` does not change.
       (c) with a follow-up prompt, the graded output is the parent's answer even when a child
       streamed last. If the real `agent` tool cannot be driven offline in a unit test, drive the
       wrapper directly with two run contexts and say so.
-- [ ] AC5 — `usage_reported` is unchanged for runs without subagents; for runs with them it reflects
+- [x] AC5 — `usage_reported` is unchanged for runs without subagents; for runs with them it reflects
       the parent's provider responses. The payload snapshot test lists the new key.
-- [ ] AC6 — Docs: `evals/regression/README.md` (the `max_requests` paragraph) says the cap bills the
+- [x] AC6 — Docs: `evals/regression/README.md` (the `max_requests` paragraph) says the cap bills the
       parent's requests only and names `subagent_request_count`.
-- [ ] AC7 — `make unit-tests` green; `filterwarnings = ["error"]` untouched;
+- [x] AC7 — `make unit-tests` green; `filterwarnings = ["error"]` untouched;
       `evals/regression/thresholds.py` byte-identical; no `skip_reason` added; nothing under `src/`.
 - [ ] AC8 — [LIVE] `python -m evals regression --case 09-subagent-delegation` three times: the run
       ends on a real answer, `capped` False, `subagent_request_count` > 0; then a full
@@ -87,3 +87,23 @@ ever spawned. Rejected: a separate, uncapped model for children — that needs a
 have their own request limit; billing them twice is the defect. (3) Record `subagent_request_count`
 but grade nothing on it — visibility without a new threshold. (4) `provider_usages` stays
 parent-only so `usage_reported` and the token columns keep describing the same responses.
+
+### [SWE] 2026-11-29 01:40 — AC1–AC7 implemented; AC8 (live) open
+- **AC1 / AC2** `_RequestCappedModel` compares the run's deps object with the parent's
+  (`run_context.deps is not parent_deps` → child). A child's request passes straight to the wrapped
+  model: it cannot trip the cap, replace the graded `last_output`, or add to `provider_usages`. A
+  request with no run context bills the parent, as before. In pydantic-ai 2.46 every child attempt
+  gets fresh deps and always streams, so every child request is seen.
+- **AC3** `subagent_request_count` on the record and the payload (0 without subagents).
+- **AC4 / AC5** tests: four child requests against parent budgets of two and one; a child that
+  streams after the follow-up answer; parent-only usage; the payload snapshot.
+- **AC6** `evals/regression/README.md`; case 09's docstring, which described the shared budget as
+  intended, now says the cap is the parent's (edited by the orchestrator).
+- **AC7** `ruff format --check` + `ruff check` clean; unit 3111 passed / 1 skipped; integration
+  80 passed / 34 skipped; `thresholds.py` byte-identical; nothing under `src/` changed.
+- **Mutation check:** child requests billed to the parent again → 3 tests fail; child count zeroed
+  in the payload → 1 fails.
+- **Found while gating:** with a developer `.env` in the repo root that sets `EVAL_JUDGE_PROVIDER` /
+  `EVAL_JUDGE_MODEL`, six tests in `tests/unit/evals/harness/test_judges.py` fail — the hermeticity
+  guard in `tests/conftest.py` does not clear those two. The unit numbers above were taken with the
+  file moved aside. Handed to task 178, which works in the same module.

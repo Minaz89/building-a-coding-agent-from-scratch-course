@@ -11,10 +11,12 @@ from __future__ import annotations
 
 import json
 from collections.abc import AsyncIterator, Callable
+from dataclasses import replace
 from pathlib import Path
 from unittest.mock import call
 
 import pytest
+from pydantic_ai import Agent, RunContext
 from pydantic_ai.messages import (
     ModelMessage,
     ModelRequest,
@@ -26,8 +28,8 @@ from pydantic_ai.messages import (
     UserPromptPart,
 )
 from pydantic_ai.models import ModelRequestParameters
-from pydantic_ai.models.function import AgentInfo, FunctionModel
-from pydantic_ai.usage import RequestUsage
+from pydantic_ai.models.function import AgentInfo, DeltaToolCall, FunctionModel
+from pydantic_ai.usage import RequestUsage, RunUsage
 from pytest_mock import MockerFixture
 from support.eval_models import (
     constant_text,
@@ -38,6 +40,7 @@ from support.eval_models import (
     write_then_finish,
 )
 
+from decode.agent.deps import AgentDeps
 from decode.config.settings import settings
 from decode.entities.events import ContextCompacted
 from decode.entities.permissions import PermissionDecision, PermissionRequest
@@ -255,6 +258,43 @@ async def test_followup_output_survives_compaction_after_the_final_answer(
     assert record.output == "An answer longer than the one-token tail."
 
 
+async def test_late_subagent_preserves_followup_output_and_parent_usage(
+    workspace: Path, mocker: MockerFixture
+) -> None:
+    child_report = "Child report"
+    answers = iter(("Warm-up answer", "Parent follow-up answer", child_report))
+
+    async def script(_messages: list[ModelMessage], _info: AgentInfo) -> AsyncIterator[str]:
+        yield next(answers)
+
+    agent = Agent(FunctionModel(stream_function=script), deps_type=AgentDeps)
+    mocker.patch("evals.harness.driver.build_agent", return_value=agent)
+    # Only the child reports tokens. Its usage would turn a silent parent's label positive.
+    mocker.patch("pydantic_ai.models.function._estimate_usage", return_value=RequestUsage())
+    mocker.patch(
+        "pydantic_ai.models.function._estimate_string_tokens",
+        side_effect=lambda s: int(s == child_report),
+    )
+
+    @agent.output_validator
+    async def validate(ctx: RunContext[AgentDeps], answer: str) -> str:
+        if ctx.prompt == "follow up":
+            # Finish a nested run after the parent's answer has streamed. The deps compare
+            # equal to the parent's and share its persona, but belong to a different run.
+            async with agent.run_stream("verify answer", deps=replace(ctx.deps)) as child:
+                assert await child.get_output() == child_report
+        return answer
+
+    record = await run_agent_once(
+        "warm up", followup_prompt="follow up", cwd=workspace, max_requests=3
+    )
+
+    assert record.agent_error is None
+    assert record.output == "Parent follow-up answer"
+    assert record.usage_reported is False
+    assert record.subagent_request_count == 1
+
+
 @pytest.mark.parametrize(
     ("usages", "reported", "tokens"),
     [
@@ -416,14 +456,64 @@ async def test_max_requests_caps_a_runaway_run_gracefully(
     assert record.output == CAP_STOP_TEXT
 
 
-async def test_request_wrapper_counts_streams_and_substitutes_only_past_the_cap() -> None:
+@pytest.mark.parametrize(
+    ("budget", "answer", "capped"), [(2, _FINAL, False), (1, CAP_STOP_TEXT, True)]
+)
+async def test_subagent_requests_do_not_spend_the_parent_cap(
+    budget: int,
+    answer: str,
+    capped: bool,
+    workspace: Path,
+    install_model: Callable[[FunctionModel], None],
+) -> None:
+    prompts = [
+        "Read notes.txt and report the item we need to ship.",
+        "Read notes.txt and report whether it gives a ship date.",
+    ]
+    child_report = "notes.txt:1 mentions the eval suite."
+
+    async def script(
+        messages: list[ModelMessage], info: AgentInfo
+    ) -> AsyncIterator[str | dict[int, DeltaToolCall]]:
+        request = messages[-1]
+        assert isinstance(request, ModelRequest)
+        parent = any(tool.name == "agent" for tool in info.function_tools)
+        if any(isinstance(part, ToolReturnPart) for part in request.parts):
+            yield _FINAL if parent else child_report
+        elif parent:
+            yield {0: DeltaToolCall(name="agent", json_args=json.dumps({"prompts": prompts}))}
+        else:
+            yield {0: DeltaToolCall(name="read", json_args=json.dumps({"path": _NOTES}))}
+
+    install_model(FunctionModel(stream_function=script))
+    case = replace(case_by_id("09-subagent-delegation"), max_requests=budget)
+    record = await run_agent_once(case.prompt, cwd=workspace, max_requests=case.max_requests)
+    payload = _payload(record, case=case, file_state={}, agent_error=None, infra_error=None)
+
+    assert record.agent_error is None
+    (delegation,) = record.tool_calls
+    assert delegation.name == "agent"
+    assert delegation.result is not None and delegation.result.count(child_report) == 2
+    assert record.output == answer
+    assert record.request_count == 2
+    assert record.subagent_request_count == 4
+    assert payload["subagent_request_count"] == 4
+    assert payload["capped"] is capped
+
+
+async def test_request_wrapper_counts_streams_and_substitutes_only_past_the_cap(
+    mocker: MockerFixture,
+) -> None:
     from evals.regression.fixtures import near_limit_history
 
-    model = _RequestCappedModel(echo_line("done"), max_requests=3)
+    base = echo_line("done")
+    model = _RequestCappedModel(base, max_requests=3, parent_deps=mocker.Mock(spec=AgentDeps))
+    no_deps = RunContext(deps=None, model=base, usage=RunUsage())
     history = near_limit_history(target_tokens=400)
     for count, answer in enumerate(["done", "done", "done", CAP_STOP_TEXT], start=1):
         history.append(ModelRequest(parts=[UserPromptPart("continue")]))
-        async with model.request_stream(history, None, ModelRequestParameters()) as stream:
+        context = no_deps if count == 1 else None
+        async with model.request_stream(history, None, ModelRequestParameters(), context) as stream:
             async for _event in stream:
                 pass
             history.append(stream.get())

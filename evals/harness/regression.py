@@ -240,8 +240,9 @@ def _payload(
     JSON-serializable for Opik storage; ``file_state`` maps each Workspace-relative path to its text so
     a metric can assert a file was created / edited. ``max_steps`` mirrors the case's request cap for
     :class:`~evals.harness.metrics.MaxStepsMetric` (``None`` when the case sets no cap).
-    ``capped`` marks runs that exceeded the cap and received the driver's stop text.
-    ``usage_reported`` is false when the provider answered without reporting any usage.
+    ``capped`` marks a parent that exceeded its request cap and received the driver's stop text.
+    ``subagent_request_count`` counts model requests across all child attempts.
+    ``usage_reported`` is false when the provider answered the parent without reporting any usage.
     ``compaction_events`` reports how many times the auto-compaction cascade fired. Case 16 reads
     ``compaction_events_before_final_prompt`` to prove firing before recall. Two failure
     channels, both absorbed by the metrics' ``**ignored_kwargs``: ``agent_error`` names a crashed run
@@ -260,6 +261,7 @@ def _payload(
         "output": record.output if record else "",
         "tool_calls": tool_calls,
         "steps": record.steps if record else 0,
+        "subagent_request_count": record.subagent_request_count if record else 0,
         "input_tokens": record.input_tokens if record else 0,
         "output_tokens": record.output_tokens if record else 0,
         "usage_reported": record.usage_reported if record else True,

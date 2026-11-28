@@ -8,7 +8,7 @@ and sums token columns from each retained ``ModelResponse.usage``. Grading never
 
 Configurable per case: the gate mode + optional rules, custom permission / question resolvers
 (default = headless auto-deny, mirroring ``runtime/headless.py``), a pre-filled ``message_history`` (the
-compaction case needs it), and ``max_requests`` — a hard cap on model requests so a runaway run
+compaction case needs it), and ``max_requests`` — a hard cap on parent model requests so a runaway run
 stops gracefully instead of burning budget. :func:`run_agent_once_sync` wraps it in
 :func:`asyncio.run` because Opik ``evaluate()`` task fns cannot be async.
 """
@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -46,7 +46,8 @@ from decode.permissions.types import PermissionMode
 from decode.tools.askuser import deny_user_question_resolver
 
 if TYPE_CHECKING:
-    from pydantic_ai.models import Model, ModelRequestParameters
+    from pydantic_ai import RunContext
+    from pydantic_ai.models import Model, ModelRequestParameters, StreamedResponse
     from pydantic_ai.settings import ModelSettings
     from pydantic_ai.usage import RequestUsage
 
@@ -91,8 +92,9 @@ class EvalRunRecord:
     * ``messages`` — the whole pydantic-ai conversation (prior history + this run).
     * ``tool_calls`` — every ``ToolCallPart``, in order, with its arguments, result and denial flag.
     * ``steps`` — one per ``ModelResponse`` in the retained history, including seeded responses.
-    * ``request_count`` — requests received by the agent's model wrapper during this run,
+    * ``request_count`` — parent requests received by the model wrapper during this run,
       including a request answered with cap-stop text. The summarizer uses the base model.
+    * ``subagent_request_count`` — model requests from all child attempts.
     * ``input_tokens`` / ``output_tokens`` — summed from retained responses for a reporting
       provider. A run with no reported usage contributes zero to both columns.
     * ``usage_reported`` — false if the provider answered this run and all its usage counts were zero.
@@ -125,6 +127,7 @@ class EvalRunRecord:
     usage_reported: bool = True
     request_count: int = 0
     compaction_events_before_final_prompt: int = 0
+    subagent_request_count: int = 0
 
 
 async def _deny_permission_resolver(request: PermissionRequest) -> PermissionDecision:
@@ -158,30 +161,39 @@ def exceeds_request_cap(request_count: int, max_requests: int | None) -> bool:
 
 
 class _RequestCappedModel(WrapperModel):
-    """Observe provider usage for this run and stop gracefully past an optional ``max_requests``.
+    """Cap the parent's requests and keep its final output and provider usage.
 
-    Each ``request_stream`` increments the counter; the first call beyond the cap delegates to
-    :func:`_cap_stop_stream` instead of the wrapped model, so a runaway run ends on a plain-text
-    response rather than crashing or burning budget. Non-generation calls (``count_tokens`` etc.)
-    pass through the ``WrapperModel`` base unchanged.
+    Each subagent attempt has fresh deps and enforces its own request limit. Calls without
+    run deps count toward the parent's budget.
     """
 
-    def __init__(self, wrapped: Model, max_requests: int | None) -> None:
+    def __init__(self, wrapped: Model, max_requests: int | None, parent_deps: AgentDeps) -> None:
         super().__init__(wrapped)
         self._max_requests = max_requests
+        self._parent_deps = parent_deps
         self.request_count = 0
+        self.subagent_request_count = 0
         self.provider_usages: list[RequestUsage] = []
         self.last_output = ""
         self._stop_model = _cap_stop_stream()
 
     @asynccontextmanager
-    async def request_stream(  # type: ignore[override]
+    async def request_stream(
         self,
         messages: list[ModelMessage],
         model_settings: ModelSettings | None,
         model_request_parameters: ModelRequestParameters,
-        run_context: Any = None,
-    ) -> AsyncIterator[Any]:
+        run_context: RunContext[Any] | None = None,
+    ) -> AsyncGenerator[StreamedResponse, None]:
+        run_deps = getattr(run_context, "deps", None)
+        if run_deps is not None and run_deps is not self._parent_deps:
+            self.subagent_request_count += 1
+            async with self.wrapped.request_stream(
+                messages, model_settings, model_request_parameters, run_context
+            ) as stream:
+                yield stream
+            return
+
         self.request_count += 1
         capped = exceeds_request_cap(self.request_count, self._max_requests)
         target = self._stop_model if capped else self.wrapped
@@ -217,7 +229,7 @@ async def run_agent_once(
     ``permission_rules``), a real :class:`~decode.agent.loop.AgentTurnHandler` seeded with
     ``message_history``, and a real :class:`~decode.harness.runner.Runner`; submits ``prompt`` and
     waits for idle before submitting any ``followup_prompt``. Resolvers default to the headless
-    auto-deny pair; a case overrides either. The :class:`_RequestCappedModel` counts requests
+    auto-deny pair; a case overrides either. The :class:`_RequestCappedModel` counts parent requests
     across both turns and stops a runaway run gracefully when ``max_requests`` is set. It observes
     usage directly on the provider streams because seeded or synthetic responses and compaction
     can change which responses the history contains.
@@ -266,7 +278,7 @@ async def run_agent_once(
 
     from decode.services.lsp import service as lsp_service
 
-    observed_model = _RequestCappedModel(agent.model, max_requests)
+    observed_model = _RequestCappedModel(agent.model, max_requests, parent_deps=deps)
     try:
         with agent.override(model=observed_model):
             await runner.submit(prompt, InputIntent.STEER)
@@ -289,6 +301,7 @@ async def run_agent_once(
         # The final would-stop may have summarized even the follow-up answer out of the history.
         output=observed_model.last_output if followup_prompt is not None else None,
         request_count=observed_model.request_count,
+        subagent_request_count=observed_model.subagent_request_count,
         agent_error=errors[0] if errors else None,
         compaction_events=compaction_events,
         compaction_events_before_final_prompt=compaction_events_before_final_prompt,
@@ -324,6 +337,7 @@ def _build_record(
     *,
     output: str | None = None,
     request_count: int = 0,
+    subagent_request_count: int = 0,
     agent_error: str | None = None,
     compaction_events: int = 0,
     compaction_events_before_final_prompt: int = 0,
@@ -372,6 +386,7 @@ def _build_record(
         tool_calls=tool_calls,
         steps=steps,
         request_count=request_count,
+        subagent_request_count=subagent_request_count,
         input_tokens=input_tokens,
         output_tokens=output_tokens,
         usage_reported=usage_reported,
