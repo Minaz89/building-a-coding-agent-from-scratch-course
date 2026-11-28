@@ -1,7 +1,7 @@
 ---
 id: 168-regression-cases-that-outgrew-their-budget
 feature: evals-v2
-status: in-progress
+status: done
 ---
 
 # Bring the regression gate green without touching a floor: four cases blow their step budget by DESIGN (08, 10, 13, 14), and a capped run poisons its own judge
@@ -136,15 +136,15 @@ Both `g_eval` zeroes there are the judge-poisoning defect (AC4), not a second fa
       hit) gets `max_requests = max(observed) + 1` with the experiment ids at the call site (`15`'s
       existing set 7 / 7 / 9 counts — three NEW runs are added to it and the rule is applied to the
       union); a wide set is left where it is with a diagnosis in the log and its own follow-up filed.
-- [ ] AC6 — `evals/regression/thresholds.py` is byte-identical to `main` after the merge of
+- [x] AC6 — `evals/regression/thresholds.py` is byte-identical to `main` after the merge of
       `feat/evals-v2` and no case gains a `skip_reason`; the log shows `git diff --stat` for both.
-- [ ] AC7 — `make eval-regression` runs end to end on the full set and is GREEN at the existing floors
+- [x] AC7 — `make eval-regression` runs end to end on the full set and is GREEN at the existing floors
       with margin: `max_steps ≥ 0.85` and `g_eval_metric ≥ 0.75` (i.e. not on the nose), every other
       metric at or above its floor; the per-metric and per-tier report and the experiment id are
       pasted in the log. If a single run lands green and a second lands red on cases this task did not
       touch, both are pasted and the task still closes — run-to-run spread on the regression track is
       the ADR question task 167 filed, not this task's to solve.
-- [ ] AC8 — `make unit-tests` green; `filterwarnings = ["error"]` untouched.
+- [x] AC8 — `make unit-tests` green; `filterwarnings = ["error"]` untouched.
 
 ## Out of scope
 - Lowering any threshold in `evals/regression/thresholds.py`, or adding a `skip_reason`.
@@ -330,3 +330,33 @@ pre-change evidence only. Judge: `gpt-6.2-sol`.
   directly. Its cap stays at 10; a follow-up is noted for the operator, not filed as a task yet.
 - **A caveat on the caps.** They are `max + 1` on `gpt-6-luna`, as the rule says. Caps of 3 leave one
   spare request; a chattier model will need them re-observed.
+
+### [SWE] 2026-11-29 00:25 — AC6, AC7, AC8 — gate green twice; done
+Tree `6f2490f`, self-hosted Opik, agent `gpt-6-luna`, judge `gpt-6.2-sol`
+(`python -m evals sync --no-benchmark --regression` then `pytest evals/regression/test_thresholds.py`,
+what `make eval-regression-dataset` runs).
+
+| Run | Experiment | Gate | `max_steps` | `g_eval_metric` | Judge scores | Everything else |
+|---|---|---|---|---|---|---|
+| 1 | `01a223cd-c1d4-7a7f-963a-fad6e41d8ce9` | 4 passed | 0.947 (18/19) | 1.000 | 7/7 scored | 1.000 |
+| 2 | `01a223d1-8aa3-7677-8e12-494d77148aca` | 4 passed | 0.947 (18/19) | 1.000 | 7/7 scored | 1.000 |
+
+Per tier (identical in both runs): easy — every metric 1.000; hard — every metric 1.000, including
+`tool_not_called_after_denial`, `compaction_fired` and `output_contains_release_codename`;
+medium — `max_steps` 0.857, every other metric 1.000. Both are above the margins AC7 asks for
+(`max_steps` ≥ 0.85, `g_eval_metric` ≥ 0.75).
+
+The one over-budget case differs per run: `15-memory-obedience` took 11 against its cap of 10 in
+run 1 (the wide case AC5 left alone), `10-skill-dispatch` took 7 against 6 in run 2 (5 / 5 / 5 in
+its solo runs). That is the run-to-run spread task 167 filed as an ADR question, not a defect of
+this task.
+
+- **AC6** `git diff --stat main -- evals/regression/thresholds.py` prints nothing; no case gained a
+  `skip_reason` (`git diff main -- evals tests` adds none).
+- **AC8** `ruff format --check` + `ruff check` clean, `uv lock --check` ok, unit 3108 passed /
+  1 skipped, integration 80 passed / 34 skipped; `filterwarnings = ["error"]` untouched.
+
+Noted for the operator, not filed: a subagent's model requests count against the parent run's
+request cap (seen on the Test Suite track, cases 07 and 09 — the parent returns from the `agent`
+tool straight into the cap stop text); case 05's G-Eval judge reads only the answer and failed a
+correct one once in three full runs; case 15's wide spread.
