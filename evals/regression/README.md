@@ -209,9 +209,10 @@ in the selected slice. The gate applies the floors **globally** (tool discipline
 Opik excludes those results from its means. Regression runs cost real money and need keys
 — they are **never** part of `make ci` (ADR-0017 §9).
 
-Cases 04, 05, 13, 14, 17, 18 and 19 bind `g_eval_metric`. Case 04's judge compares the seeded
-`calc.py` with its final snapshot alongside the agent's answer. Case 17's judge reads the entire
-seeded source document.
+Cases 04, 05, 13, 14, 17, 18 and 19 bind `g_eval_metric`. Cases 04 and 05 use `EvidenceJudge`
+to show the judge what the agent worked with. Case 04 compares the seeded `calc.py` with its final
+snapshot. Case 05 compares the answer with the page text in the recorded `web_fetch` results.
+Case 17's rubric includes the entire seeded source document.
 
 Case 16 grades both `compaction_fired` (at least one full or microcompaction event before the
 recall prompt) and `output_contains_release_codename` (the final answer recalls the March release

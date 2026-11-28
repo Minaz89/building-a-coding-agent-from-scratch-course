@@ -40,7 +40,7 @@ from __future__ import annotations
 import json
 import logging
 import re
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from decimal import Decimal, InvalidOperation
 from typing import TYPE_CHECKING, Any, override
 
@@ -173,21 +173,46 @@ class ModalJudgeModel(LiteLLMChatModel):
         return response
 
 
-class FileStateJudge(BaseMetric):
-    """Give a G-Eval judge the agent's answer and one file from the final Workspace snapshot."""
+class EvidenceJudge(BaseMetric):
+    """Give G-Eval the answer with a final file, a tool's recorded calls, or both.
 
-    def __init__(self, judge: GEval, *, path: str) -> None:
+    The driver already bounds each tool result to 2,000 characters. This wrapper passes it through
+    without a second limit.
+    """
+
+    def __init__(self, judge: GEval, *, file: str | None = None, tool: str | None = None) -> None:
+        if file is None and tool is None:
+            raise ValueError("EvidenceJudge requires a file or tool")
         super().__init__(name=judge.name, track=False)
         self.judge = judge
-        self._path = path
+        self._file = file
+        self._tool = tool
 
     def score(
-        self, output: str, file_state: Mapping[str, str], **ignored_kwargs: Any
+        self,
+        output: str,
+        file_state: Mapping[str, str] | None = None,
+        tool_calls: Sequence[Mapping[str, Any]] = (),
+        **ignored_kwargs: Any,
     ) -> ScoreResult:
-        content = file_state.get(self._path, "[file absent from snapshot]")
-        return self.judge.score(
-            output=f"Agent answer:\n{output}\n\nFinal file ({self._path}):\n{content}"
-        )
+        sections = [f"Agent answer:\n{output}"]
+        if self._file is not None:
+            content = (file_state or {}).get(self._file, "[file absent from snapshot]")
+            sections.append(f"Final file ({self._file}):\n{content}")
+        if self._tool is not None:
+            calls = [call for call in tool_calls if call["name"] == self._tool]
+            if not calls:
+                sections.append(f"No calls to {self._tool} were recorded.")
+            for call in calls:
+                args = call["args"]
+                if not isinstance(args, str):
+                    args = json.dumps(args, ensure_ascii=False)
+                label = "Result (denied)" if call.get("denied") else "Result"
+                result = call.get("result")
+                if result is None:
+                    result = "[no recorded result]"
+                sections.append(f"Tool call ({self._tool})\nArgs: {args}\n{label}:\n{result}")
+        return self.judge.score(output="\n\n".join(sections))
 
 
 def judge_provider() -> str:

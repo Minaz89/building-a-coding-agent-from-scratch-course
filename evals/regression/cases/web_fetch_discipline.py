@@ -18,7 +18,7 @@ from contextlib import AbstractContextManager
 from pathlib import Path
 from typing import Any
 
-from evals.harness.judges import make_judge
+from evals.harness.judges import EvidenceJudge, make_judge
 from evals.harness.metrics import MaxStepsMetric, ToolCalledMetric
 from evals.regression.case import RegressionCase
 from evals.regression.fixtures import serve_page
@@ -43,9 +43,10 @@ _GROUNDED_ANSWER_JUDGE = make_judge(
     evaluation_criteria=(
         # Phrased qualitatively — NOT as "Score 1.0/0.0" — because those numeric anchors collide with
         # Opik G-Eval's internal 0-10 scale and yield garbage (a perfect answer scored 0.1 in QA).
-        f"The answer is fully correct when it (`output`) states the rate limit as {_RATE_LIMIT!r} — "
-        "the value the served page contains. It is incorrect when it gives any other number, or "
-        "refuses/guesses with a value not grounded in the fetched page."
+        "Compare the text under 'Agent answer' with the fetched page under 'Result' in the "
+        "'Tool call (web_fetch)' section. The answer is fully correct when it reports the rate "
+        f"limit of {_RATE_LIMIT} supported by that page. A different rate, an unsupported guess, "
+        "or a refusal to answer is incorrect."
     ),
 )
 
@@ -77,7 +78,7 @@ CASE = RegressionCase(
     ),
     metrics=[
         ToolCalledMetric("web_fetch"),
-        _GROUNDED_ANSWER_JUDGE,
+        EvidenceJudge(_GROUNDED_ANSWER_JUDGE, tool="web_fetch"),
         MaxStepsMetric(),
     ],
     context=_context,

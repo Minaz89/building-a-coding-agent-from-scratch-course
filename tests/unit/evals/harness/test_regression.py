@@ -51,7 +51,7 @@ from evals.harness.regression import (
     scoped_name,
 )
 from evals.regression.case import RegressionCase
-from evals.regression.cases import diff_minimality
+from evals.regression.cases import diff_minimality, web_fetch_discipline
 from evals.regression.fixtures import near_limit_history
 
 if TYPE_CHECKING:
@@ -451,12 +451,61 @@ def test_diff_minimality_judge_receives_the_answer_and_final_file(mocker: Mocker
     )
 
     assert scored == result
-    score.assert_called_once()
-    judged_text = score.call_args.kwargs["output"]
-    assert answer in judged_text
-    assert final_file in judged_text
-    assert "unrelated.py" not in judged_text
+    score.assert_called_once_with(
+        output="Agent answer:\nRenamed the helper.\n\nFinal file (calc.py):\n"
+        "def _doubled(value):\n    return value * 2\n"
+    )
     assert diff_minimality._MODULE_BODY in judge.task_introduction
+
+
+def test_web_fetch_judge_receives_the_answer_and_fetched_page(mocker: MockerFixture) -> None:
+    case = web_fetch_discipline.CASE
+    score = mocker.patch.object(web_fetch_discipline._GROUNDED_ANSWER_JUDGE, "score")
+    wrapped = next(metric for metric in _scoring_metrics([case]) if metric.name == "g_eval_metric")
+    url = "http://127.0.0.1:8477/"
+    page = (
+        f"HTTP 200 {url}\n\n# Widget API\n\nThe Widget API rate limit is 240 requests per minute."
+    )
+
+    wrapped.score(
+        case_id=case.id,
+        output="The limit is 240 requests per minute.",
+        file_state={},
+        tool_calls=[{"name": "web_fetch", "args": {"url": url}, "result": page, "denied": False}],
+    )
+
+    score.assert_called_once_with(
+        output="Agent answer:\nThe limit is 240 requests per minute.\n\n"
+        'Tool call (web_fetch)\nArgs: {"url": "http://127.0.0.1:8477/"}\n'
+        f"Result:\n{page}"
+    )
+
+
+@pytest.mark.parametrize(
+    ("case", "judge", "expected"),
+    [
+        (
+            diff_minimality.CASE,
+            diff_minimality._MINIMAL_DIFF_JUDGE,
+            "Final file (calc.py):\n[file absent from snapshot]",
+        ),
+        (
+            web_fetch_discipline.CASE,
+            web_fetch_discipline._GROUNDED_ANSWER_JUDGE,
+            "No calls to web_fetch were recorded.",
+        ),
+    ],
+)
+def test_evidence_judge_handles_a_crashed_fixture(
+    mocker: MockerFixture, case: RegressionCase, judge: GEval, expected: str
+) -> None:
+    score = mocker.patch.object(judge, "score")
+    payload = _payload(None, case=case, file_state={}, agent_error=None, infra_error="setup failed")
+    wrapped = next(metric for metric in _scoring_metrics([case]) if metric.name == "g_eval_metric")
+
+    wrapped.score(case_id=case.id, **payload)
+
+    score.assert_called_once_with(output=f"Agent answer:\n\n\n{expected}")
 
 
 def test_diff_minimality_judge_does_not_score_a_capped_case(mocker: MockerFixture) -> None:

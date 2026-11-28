@@ -37,6 +37,45 @@ def test_explicit_override_wins(mocker) -> None:
     assert judges.judge_model() == "openrouter/anthropic/claude"
 
 
+def test_evidence_judge_requires_a_file_or_tool(mocker: MockerFixture) -> None:
+    with pytest.raises(ValueError, match="file or tool"):
+        judges.EvidenceJudge(mocker.Mock(spec=GEval))
+
+
+def test_evidence_judge_shows_file_then_matching_calls_in_order(mocker: MockerFixture) -> None:
+    judge = mocker.Mock(spec=GEval)
+    judge.name = "g_eval_metric"
+    metric = judges.EvidenceJudge(judge, file="notes.txt", tool="read")
+
+    metric.score(
+        output="I read the notes.",
+        file_state={"notes.txt": "final notes"},
+        tool_calls=[
+            {
+                "name": "read",
+                "args": {"path": "notes.txt"},
+                "result": "first draft",
+                "denied": False,
+            },
+            {"name": "bash", "args": {}, "result": "unrelated", "denied": False},
+            {
+                "name": "read",
+                "args": {"path": "private"},
+                "result": "Rule blocked access",
+                "denied": True,
+            },
+            {"name": "read", "args": '{"path":"missing"}', "result": None, "denied": False},
+        ],
+    )
+
+    judge.score.assert_called_once_with(
+        output="Agent answer:\nI read the notes.\n\nFinal file (notes.txt):\nfinal notes\n\n"
+        'Tool call (read)\nArgs: {"path": "notes.txt"}\nResult:\nfirst draft\n\n'
+        'Tool call (read)\nArgs: {"path": "private"}\nResult (denied):\nRule blocked access\n\n'
+        'Tool call (read)\nArgs: {"path":"missing"}\nResult:\n[no recorded result]'
+    )
+
+
 @pytest.mark.parametrize(
     ("score", "expected"),
     [

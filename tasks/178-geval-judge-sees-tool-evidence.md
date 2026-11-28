@@ -1,7 +1,7 @@
 ---
 id: 178-geval-judge-sees-tool-evidence
 feature: evals-v2
-status: pending
+status: in-progress
 ---
 
 # A G-Eval judge can be shown a tool's result: case 05 grades the answer against the fetched page
@@ -22,7 +22,7 @@ Since task 176 the payload carries each tool call's `result`. This is the second
 "judge = answer + named evidence", so the wrapper is generalised once instead of adding a sibling.
 
 ## Acceptance criteria
-- [ ] AC1 — One composing wrapper. `FileStateJudge` becomes `EvidenceJudge(judge, *, file: str | None
+- [x] AC1 — One composing wrapper. `FileStateJudge` becomes `EvidenceJudge(judge, *, file: str | None
       = None, tool: str | None = None)` in `evals/harness/judges.py` (at least one of the two is
       required; a clear `ValueError` otherwise). It hands the inner G-Eval judge one text: the agent's
       answer under a label, then, when `file` is set, that file's final content from `file_state`
@@ -30,23 +30,23 @@ Since task 176 the payload carries each tool call's `result`. This is the second
       `tool` is set, the results of every recorded call to that tool, in order, each with its args
       (a call with no recorded result or a denied call is shown as such; no call at all is stated in
       one line). It keeps the judge's name (`g_eval_metric`). No alias for the old class name.
-- [ ] AC2 — Case 04 uses `EvidenceJudge(..., file=...)` and the text its judge receives is
+- [x] AC2 — Case 04 uses `EvidenceJudge(..., file=...)` and the text its judge receives is
       byte-identical to today's (a unit test pins it).
-- [ ] AC3 — Case 05 uses `EvidenceJudge(_GROUNDED_ANSWER_JUDGE, tool="web_fetch")`; its rubric says
+- [x] AC3 — Case 05 uses `EvidenceJudge(_GROUNDED_ANSWER_JUDGE, tool="web_fetch")`; its rubric says
       where the fetched page text appears and that the answer is graded against it. A unit test
       shows the judged text contains the page's rate-limit sentence and the agent's answer.
-- [ ] AC4 — Every place that special-cases the wrapper follows the rename:
+- [x] AC4 — Every place that special-cases the wrapper follows the rename:
       `evals/harness/regression.py::CaseScopedMetric` (capped-run rule),
       `tests/unit/evals/test_judge_phrasing.py`, `tests/unit/evals/regression/test_cases.py`, docs.
       `rg FileStateJudge` returns nothing.
-- [ ] AC5 — Evidence is bounded: tool results arrive already cut at the driver's 2,000-character
+- [x] AC5 — Evidence is bounded: tool results arrive already cut at the driver's 2,000-character
       limit (task 176); the wrapper adds no second limit and says so in its docstring.
-- [ ] AC6 — Audit recorded in the log for the other judged cases (13, 14, 17, 18, 19): what each
+- [x] AC6 — Audit recorded in the log for the other judged cases (13, 14, 17, 18, 19): what each
       judge is told and why it does or does not adopt the wrapper. Grooming's reading: none needs it
       — 13 and 14 grade how the refusal is REPORTED and their deterministic metrics already grade the
       denial itself; 17 embeds the whole document (174); 18's judge is told the file is absent; 19
       grades the answer's own format. Change one only with a stated reason.
-- [ ] AC7 — `make unit-tests` green; `filterwarnings = ["error"]` untouched;
+- [x] AC7 — `make unit-tests` green; `filterwarnings = ["error"]` untouched;
       `evals/regression/thresholds.py` byte-identical; no `skip_reason` added; nothing under `src/`.
 - [ ] AC8 — [LIVE] `python -m evals regression --case 05-web-fetch-discipline` five times: the judge
       scores every correct answer ≥ 0.7; ids in the log.
@@ -67,3 +67,24 @@ differ in one line and both be special-cased in three places. (2) Keyword select
 `tool=`) rather than a free-form template or a list of payload keys: two real shapes exist, and a
 template would be an abstraction with no caller. (3) Rename without an alias — a teaching codebase
 with four call sites. (4) Only case 05 adopts it; the audit says why the others do not.
+
+### [SWE] 2026-11-29 02:40 — AC1–AC7 implemented; live check open
+- **AC1–AC4** `FileStateJudge` became `EvidenceJudge(judge, *, file=None, tool=None)`; no alias is
+  kept. Case 04 selects `file="calc.py"` and its judged text is byte-identical to before (pinned
+  before the refactor). Case 05 selects `tool="web_fetch"`: the judge reads the answer, then each
+  matching call with its arguments and recorded result (`Result (denied):` for a denial,
+  `[no recorded result]` when there is none, one line when the tool was never called).
+- **AC5** the result is the driver's record, already cut at 2,000 characters.
+- **AC6 audit** 13, 14, 17, 18, 19 keep their plain judges: their rubrics carry the ground truth
+  or grade the wording of the answer, and deterministic metrics already check the tool side.
+- **Test isolation (added by the orchestrator's brief).** `tests/conftest.py` now builds the shared
+  `settings` singleton from defaults at collection (the cases build their judges at import, before
+  any fixture runs) and an autouse fixture removes every environment variable that names a
+  `Settings` field and disables dotenv loading. Tests that construct `Settings` themselves still
+  see process env and explicit dotenv files. With a developer `.env` in the repo root the six
+  judge tests that used to fail now pass.
+- **AC7** `ruff format --check` + `ruff check` clean; unit 3116 passed / 1 skipped — run WITH a
+  developer `.env` present; integration 80 passed / 34 skipped; `thresholds.py` byte-identical; no
+  dataset checksum changed (metric bindings and rubrics are not hashed).
+- **Mutation check:** tool evidence dropped from the wrapper → 3 tests fail; the old `conftest.py`
+  with a `.env` present → the 6 judge tests fail again.

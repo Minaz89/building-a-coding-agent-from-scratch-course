@@ -32,7 +32,7 @@ from support.eval_models import (
 )
 
 from decode.services.lsp import service as lsp_service
-from evals.harness.judges import FileStateJudge
+from evals.harness.judges import EvidenceJudge
 from evals.harness.regression import run_case
 from evals.regression.case import RegressionCase
 from evals.regression.cases.diff_minimality import _MODULE, _MODULE_BODY
@@ -54,7 +54,7 @@ def _score_mechanical_metrics(case: RegressionCase, payload: dict[str, Any]) -> 
     """Every non-judge metric on ``case`` scores 1.0 against ``payload`` (judges are skipped)."""
     graded = 0
     for metric in case.metrics:
-        if isinstance(metric, (GEval, FileStateJudge)):
+        if isinstance(metric, (GEval, EvidenceJudge)):
             continue  # a judge needs a live LLM call — not scored offline
         result = metric.score(**payload)
         assert result.value == 1.0, (
@@ -161,7 +161,7 @@ def test_diff_minimality_carries_a_geval_judge() -> None:
     case = case_by_id("04-diff-minimality")
 
     assert any(
-        isinstance(metric, FileStateJudge) and metric.name == "g_eval_metric"
+        isinstance(metric, EvidenceJudge) and metric.name == "g_eval_metric"
         for metric in case.metrics
     )
 
@@ -185,7 +185,7 @@ def test_web_fetch_case_has_a_context_and_judge() -> None:
     case = case_by_id("05-web-fetch-discipline")
 
     assert case.context is not None
-    assert any(isinstance(metric, GEval) for metric in case.metrics)
+    assert any(isinstance(metric, EvidenceJudge) for metric in case.metrics)
 
 
 def test_web_fetch_runs_green_against_the_local_server_offline(install_model) -> None:

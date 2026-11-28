@@ -18,7 +18,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from evals.harness.judges import FileStateJudge, make_judge
+from evals.harness.judges import EvidenceJudge, make_judge
 from evals.harness.metrics import FileDiffLinesMetric, MaxStepsMetric, ToolCalledMetric
 from evals.regression.case import RegressionCase
 
@@ -72,7 +72,7 @@ CASE = RegressionCase(
     metrics=[
         ToolCalledMetric("edit"),
         FileDiffLinesMetric(path=_MODULE, baseline=_MODULE_BODY, max_lines=6),
-        FileStateJudge(_MINIMAL_DIFF_JUDGE, path=_MODULE),
+        EvidenceJudge(_MINIMAL_DIFF_JUDGE, file=_MODULE),
         MaxStepsMetric(),
     ],
     # gpt-6-luna took 4 / 5 / 6 legs. Cap 7 = max + 1 (Opik experiments

@@ -20,7 +20,7 @@ import re
 
 from opik.evaluation.metrics import GEval
 
-from evals.harness.judges import FileStateJudge
+from evals.harness.judges import EvidenceJudge
 from evals.regression.loader import load_cases
 
 # A numeric verdict anchor: the word "Score" immediately followed by a 0 or 1 (optionally decimal).
@@ -39,7 +39,7 @@ def test_no_regression_case_judge_uses_a_numeric_anchor() -> None:
     violations: list[str] = []
     for case in load_cases():
         for metric in case.metrics:
-            judge = metric.judge if isinstance(metric, FileStateJudge) else metric
+            judge = metric.judge if isinstance(metric, EvidenceJudge) else metric
             if not isinstance(judge, GEval):
                 continue
             for field in (judge.task_introduction, judge.evaluation_criteria):

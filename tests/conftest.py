@@ -1,6 +1,7 @@
 """Shared pytest fixtures. Mirror src/ 1:1 under tests/unit and tests/integration."""
 
 import os
+from unittest.mock import patch
 
 # Disable file logging for the whole suite BEFORE any decode import (Fix 3). ``init_logger`` runs
 # at import time in the ``decode.cli`` entrypoint; an empty ``DECODE_LOG_FILE`` installs a
@@ -21,11 +22,27 @@ os.environ["DECODE_ENV"] = "local"
 
 import pytest
 from pydantic import SecretStr
+from pydantic_settings import BaseSettings
 
 # The Kitaru/ZenML store-isolation fixtures that used to be registered here died with the durable
 # runtime (ADR-0019 §1): the headless runner boots no local stack, so there is no global store to
 # redirect and no durable wait to resolve.
 from support.git_env import GIT_HOOK_ENV_VARS
+
+# Cases build their judges at import, before any fixture can reset the route. Build the shared
+# singleton from its defaults here. The ordinary sources are restored immediately so tests that
+# construct Settings themselves can still exercise process env and explicit dotenv files.
+with patch.object(BaseSettings, "settings_customise_sources", return_value=()):
+    from decode.config.settings import Settings
+
+
+@pytest.fixture(autouse=True)
+def _scrub_settings_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Remove developer settings inherited from the shell or loaded during collection by LiteLLM."""
+    monkeypatch.setenv("PYTHON_DOTENV_DISABLED", "1")
+    for name in tuple(os.environ):
+        if name.lower() in Settings.model_fields:
+            monkeypatch.delenv(name)
 
 
 @pytest.fixture(autouse=True)
