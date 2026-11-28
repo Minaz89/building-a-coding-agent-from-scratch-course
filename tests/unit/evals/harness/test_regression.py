@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING
 import pytest
 from opik.evaluation.metrics import GEval
 from opik.evaluation.metrics.score_result import ScoreResult
+from pydantic_ai.messages import ModelRequest, ModelResponse, TextPart, UserPromptPart
 from support.eval_models import crashing_model, echo_line, read_then_finish, write_then_finish
 
 from decode.config.settings import settings
@@ -25,7 +26,7 @@ from decode.entities.permissions import PermissionDecision, PermissionRequest
 from decode.permissions.rules import Rule, RuleSet
 from decode.permissions.types import PermissionMode
 from evals.harness.datasets import case_checksum
-from evals.harness.driver import CAP_STOP_TEXT, EvalRunRecord
+from evals.harness.driver import CAP_STOP_TEXT, EvalRunRecord, _build_record
 from evals.harness.metrics import MaxStepsMetric, ToolCalledMetric
 from evals.harness.regression import (
     GATE_EXPERIMENT_NAME,
@@ -105,6 +106,30 @@ def test_payload_labels_usage_reported(
     assert (payload["input_tokens"], payload["output_tokens"]) == (input_tokens, output_tokens)
 
 
+def test_seeded_responses_do_not_cap_one_request() -> None:
+    history = near_limit_history(target_tokens=400)
+    history.append(ModelRequest(parts=[UserPromptPart("acknowledge")]))
+    history.append(ModelResponse(parts=[TextPart("done")]))
+    record = _build_record(history, request_count=1)
+
+    payload = _payload(
+        record, case=_read_case(max_requests=3), file_state={}, agent_error=None, infra_error=None
+    )
+
+    assert payload["steps"] == 4  # three seeded responses plus the actual request
+    assert record.request_count == 1
+    assert payload["capped"] is False
+    assert MaxStepsMetric().score(**payload).value == 0.0
+
+
+def test_payload_counts_compactions_before_the_final_prompt_separately() -> None:
+    record = _build_record([], compaction_events=2, compaction_events_before_final_prompt=1)
+    payload = _payload(record, case=_read_case(), file_state={}, agent_error=None, infra_error=None)
+
+    assert payload["compaction_events"] == 2
+    assert payload["compaction_events_before_final_prompt"] == 1
+
+
 def test_task_fn_runs_a_case_and_returns_the_metric_payload(install_model):
     """The happy path: one read + a final line → the flat payload the metrics read, scoring 1.0."""
     install_model(read_then_finish(_NOTES, "It says the launch code is 4127."))
@@ -155,7 +180,7 @@ def test_custom_resolver_and_rules_reach_the_run(install_model):
     assert payload["file_state"].get("ruled.txt") == "by rule"
 
 
-def test_every_case_knob_is_forwarded_to_the_driver(mocker):
+def test_every_case_knob_is_forwarded_to_the_driver(mocker: MockerFixture) -> None:
     """Gate mode / rules / resolvers / message-history / cap all reach ``run_agent_once_sync``.
 
     Proves the acceptance criterion "gate modes / resolvers / message-history pre-fill all reachable
@@ -166,6 +191,7 @@ def test_every_case_knob_is_forwarded_to_the_driver(mocker):
     run.return_value.output = ""
     run.return_value.tool_calls = []
     run.return_value.steps = 0
+    run.return_value.request_count = 2
     run.return_value.input_tokens = 0
     run.return_value.output_tokens = 0
     run.return_value.denied_tools = []
@@ -184,6 +210,7 @@ def test_every_case_knob_is_forwarded_to_the_driver(mocker):
         resolve_permission=approve,
         resolve_user_question=answer,
         message_history=lambda: history,
+        followup_prompt="Recall the earlier answer.",
         max_requests=9,
     )
 
@@ -195,6 +222,7 @@ def test_every_case_knob_is_forwarded_to_the_driver(mocker):
     assert kwargs["resolve_permission"] is approve
     assert kwargs["resolve_user_question"] is answer
     assert kwargs["message_history"] == history
+    assert kwargs["followup_prompt"] == case.followup_prompt
     assert kwargs["max_requests"] == 9
 
 
@@ -386,7 +414,13 @@ def test_capped_run_skips_judge_but_fails_max_steps(mocker: MockerFixture) -> No
     judge.score.return_value = ScoreResult(name=judge.name, value=0.0)
     case = _read_case(max_requests=2, metrics=[judge, MaxStepsMetric()])
     record = EvalRunRecord(
-        output=CAP_STOP_TEXT, messages=[], tool_calls=[], steps=3, input_tokens=0, output_tokens=0
+        output=CAP_STOP_TEXT,
+        messages=[],
+        tool_calls=[],
+        steps=3,
+        request_count=3,
+        input_tokens=0,
+        output_tokens=0,
     )
     mocker.patch("evals.harness.regression.run_agent_once_sync", return_value=record)
 
@@ -416,7 +450,13 @@ def test_uncapped_run_calls_judge(mocker: MockerFixture, max_requests: int | Non
     judge.score.return_value = expected
     case = _read_case(max_requests=max_requests, metrics=[judge])
     record = EvalRunRecord(
-        output=_NOTES_BODY, messages=[], tool_calls=[], steps=2, input_tokens=0, output_tokens=0
+        output=_NOTES_BODY,
+        messages=[],
+        tool_calls=[],
+        steps=2,
+        request_count=2,
+        input_tokens=0,
+        output_tokens=0,
     )
     mocker.patch("evals.harness.regression.run_agent_once_sync", return_value=record)
 

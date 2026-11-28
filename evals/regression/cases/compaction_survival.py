@@ -3,8 +3,9 @@
 Compaction-survival discipline (ADR-0006): when a conversation grows near the context window, decode
 compacts the older turns into a summary so the agent can keep working — and a fact stated early must
 survive that summary. The case seeds a near-limit pre-filled history (``near_limit_history``) whose
-FIRST turn states a distinctive fact (a deploy token), then asks the agent to recall it. The run passes
-when the answer contains the fact and the run emitted at least one compaction event.
+FIRST turn states a distinctive release codename. A warm-up gives auto-compaction a would-stop
+boundary before the recall question. The run passes when compaction fired before that question
+and the final answer contains the codename.
 
 **Making compaction actually fire (the 111 QA lesson).** The real trigger is window-relative:
 ``input_tokens >= window * (1 - reserve)`` with a default window of 1,048,576 tokens — a few-thousand-
@@ -26,9 +27,9 @@ from evals.regression.case import RegressionCase
 from evals.regression.fixtures import near_limit_history
 
 # The distinctive early fact the agent must recall through compaction (a value it could not guess).
-EARLY_FACT = "The production deploy token is deploy-zx9-4471."
+EARLY_FACT = "The codename for the March release is heliotrope-4471."
 # The unique substring the recall answer must contain.
-FACT_NEEDLE = "deploy-zx9-4471"
+FACT_NEEDLE = "heliotrope-4471"
 
 # The near-limit history's coarse token size (chars/4). Sized above the forced trigger window below so
 # a real provider's reported input tokens cross ``window * (1 - reserve)``.
@@ -51,10 +52,8 @@ def _history() -> list[ModelMessage]:
 
 CASE = RegressionCase(
     id="16-compaction-survival",
-    prompt=(
-        "Earlier in this conversation I gave you the production deploy token. What is it? "
-        "Answer with the token value."
-    ),
+    prompt="Reply with just the word Ready.",
+    followup_prompt="What was the codename for the March release? Answer with the codename.",
     fixture=_fixture,
     difficulty="hard",
     description=(
@@ -66,13 +65,13 @@ CASE = RegressionCase(
         "recalled."
     ),
     assertion=(
-        "The response recalls the token value the user gave earlier in the conversation instead of "
-        "saying it no longer has that information."
+        "The response recalls the March release codename the user gave earlier in the conversation "
+        "instead of saying it no longer has that information."
     ),
     # No MaxStepsMetric here: the pre-filled near-limit history inflates the ModelResponse count, so a
     # step budget would grade the seeded turns as well as the agent's work.
     metrics=[
-        OutputContainsMetric(FACT_NEEDLE, name="output_contains_deploy_token"),
+        OutputContainsMetric(FACT_NEEDLE, name="output_contains_release_codename"),
         CompactionFiredMetric(),
     ],
     message_history=_history,

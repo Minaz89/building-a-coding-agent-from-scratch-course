@@ -91,7 +91,7 @@ def test_near_limit_history_rejects_a_non_positive_target() -> None:
 def test_near_limit_history_embeds_the_early_fact_in_the_first_turn() -> None:
     from pydantic_ai.messages import UserPromptPart
 
-    fact = "The deploy token is deploy-zx9-4471."
+    fact = "The codename for the March release is heliotrope-4471."
     history = near_limit_history(target_tokens=1000, early_fact=fact)
 
     first = history[0]

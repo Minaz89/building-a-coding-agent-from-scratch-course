@@ -353,20 +353,22 @@ def test_file_diff_lines_missing_field_is_graceful_zero() -> None:
 
 
 @pytest.mark.parametrize(
-    ("fields", "score", "count"),
+    ("fields", "score"),
     [
-        ({"compaction_events": 1}, 1.0, "1"),
-        ({"compaction_events": 3}, 1.0, "3"),
-        ({"compaction_events": 0}, 0.0, "0"),
-        ({}, 0.0, "0"),
+        ({"compaction_events_before_final_prompt": 1, "compaction_events": 3}, 1.0),
+        ({"compaction_events_before_final_prompt": 0, "compaction_events": 1}, 0.0),
+        ({"compaction_events": 3}, 0.0),
+        ({}, 0.0),
     ],
 )
-def test_compaction_fired(fields: dict[str, int], score: float, count: str) -> None:
+def test_compaction_fired(fields: dict[str, int], score: float) -> None:
     result = CompactionFiredMetric().score(**fields)
     _assert_well_formed(result)
     assert result.name == "compaction_fired"
     assert result.value == score
-    assert count in result.reason
+    assert f"compaction_events={fields.get('compaction_events', 0)}" in result.reason
+    before = fields.get("compaction_events_before_final_prompt", 0)
+    assert f"compaction_events_before_final_prompt={before}" in result.reason
 
 
 # --- OutputContainsMetric --------------------------------------------------------------------

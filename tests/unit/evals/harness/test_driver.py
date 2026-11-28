@@ -9,8 +9,9 @@ pre-filled ``message_history``. No network, no keys.
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
 from pathlib import Path
+from unittest.mock import call
 
 import pytest
 from pydantic_ai.messages import (
@@ -22,7 +23,8 @@ from pydantic_ai.messages import (
     ToolReturnPart,
     UserPromptPart,
 )
-from pydantic_ai.models.function import FunctionModel
+from pydantic_ai.models import ModelRequestParameters
+from pydantic_ai.models.function import AgentInfo, FunctionModel
 from pydantic_ai.usage import RequestUsage
 from pytest_mock import MockerFixture
 from support.eval_models import (
@@ -35,6 +37,7 @@ from support.eval_models import (
 )
 
 from decode.config.settings import settings
+from decode.entities.events import ContextCompacted
 from decode.entities.permissions import PermissionDecision, PermissionRequest
 from decode.permissions.rules import Rule, RuleSet
 from decode.permissions.types import PermissionMode
@@ -44,6 +47,7 @@ from evals.harness.driver import (
     ToolCallRecord,
     _build_record,
     _deny_permission_resolver,
+    _RequestCappedModel,
     run_agent_once,
     run_agent_once_sync,
 )
@@ -88,6 +92,82 @@ async def test_tokens_are_summed_from_each_model_response_usage(workspace, insta
     assert record.input_tokens == sum(m.usage.input_tokens for m in responses)
     assert record.output_tokens == sum(m.usage.output_tokens for m in responses)
     assert record.input_tokens > 0  # the scripted model reports usage per request
+
+
+@pytest.mark.parametrize("prompts", [["first"], ["first", "second"]], ids=["single", "followup"])
+async def test_optional_followup_reaches_the_model_in_order(
+    prompts: list[str], workspace: Path, install_model: Callable[[FunctionModel], None]
+) -> None:
+    seen: list[str] = []
+
+    async def answer(messages: list[ModelMessage], _info: AgentInfo) -> AsyncIterator[str]:
+        request = messages[-1]
+        assert isinstance(request, ModelRequest)
+        prompt = next(part.content for part in request.parts if isinstance(part, UserPromptPart))
+        assert isinstance(prompt, str)
+        if seen:
+            assert any(
+                isinstance(m, ModelResponse) and m.text == "answered first" for m in messages
+            )
+        seen.append(prompt)
+        yield f"answered {prompt}"
+
+    install_model(FunctionModel(stream_function=answer))
+    kwargs = {"followup_prompt": prompts[1]} if len(prompts) == 2 else {}
+    record = await run_agent_once(prompts[0], cwd=workspace, **kwargs)
+
+    assert record.agent_error is None
+    assert seen == prompts
+    assert record.output == f"answered {prompts[-1]}"
+    assert record.request_count == len(prompts)
+    assert record.steps == len(prompts)
+    assert record.compaction_events_before_final_prompt == 0
+
+
+@pytest.mark.parametrize("followup", [None, "recall"], ids=["single", "followup"])
+def test_waits_for_idle_after_each_submission(
+    followup: str | None,
+    workspace: Path,
+    install_model: Callable[[FunctionModel], None],
+    mocker: MockerFixture,
+) -> None:
+    from decode.tui.app import InputIntent
+
+    install_model(echo_line("Ready"))
+    runner = mocker.patch("evals.harness.driver.Runner", autospec=True)
+
+    def finish_turn() -> None:
+        runner.call_args.kwargs["on_event"](ContextCompacted(before_tokens=2000, kept_messages=2))
+
+    runner.return_value.wait_idle.side_effect = finish_turn
+    record = run_agent_once_sync("acknowledge", cwd=workspace, followup_prompt=followup)
+
+    runner.assert_called_once()
+    expected = [call.submit("acknowledge", InputIntent.STEER), call.wait_idle()]
+    if followup is not None:
+        expected.extend([call.submit(followup, InputIntent.STEER), call.wait_idle()])
+    assert runner.return_value.method_calls == expected
+    assert record.compaction_events == (1 if followup is None else 2)
+    assert record.compaction_events_before_final_prompt == (0 if followup is None else 1)
+
+
+async def test_followup_output_survives_compaction_after_the_final_answer(
+    workspace: Path, install_model: Callable[[FunctionModel], None], mocker: MockerFixture
+) -> None:
+    install_model(constant_text("An answer longer than the one-token tail."))
+    mocker.patch.object(settings, "compaction_context_window_tokens", 10)
+    mocker.patch.object(settings, "compaction_keep_recent_tokens", 1)
+
+    record = await run_agent_once(
+        "warm up", followup_prompt="now answer", cwd=workspace, enable_compaction=True
+    )
+
+    assert record.agent_error is None
+    assert record.compaction_events_before_final_prompt == 1
+    assert record.compaction_events == 2
+    assert record.steps == 0  # both answers have been summarized away
+    assert record.request_count == 2  # the two summarizer calls went to the base model
+    assert record.output == "An answer longer than the one-token tail."
 
 
 @pytest.mark.parametrize(
@@ -236,7 +316,9 @@ async def test_permission_rules_auto_allow_a_mutation(workspace, install_model):
     assert (workspace / "ruled.txt").read_text(encoding="utf-8") == "by rule"
 
 
-async def test_max_requests_caps_a_runaway_run_gracefully(workspace, install_model):
+async def test_max_requests_caps_a_runaway_run_gracefully(
+    workspace: Path, install_model: Callable[[FunctionModel], None]
+) -> None:
     """A runaway model is stopped at the cap with a plain-text output, not a crash or a hang."""
     install_model(runaway_reader(_NOTES))
 
@@ -244,11 +326,30 @@ async def test_max_requests_caps_a_runaway_run_gracefully(workspace, install_mod
 
     # Exactly ``max_requests`` real requests, then one substituted stop response → steps == cap + 1.
     assert record.steps == 4
+    assert record.request_count == 4
     assert len(record.tool_calls) == 3
     assert record.output == CAP_STOP_TEXT
 
 
-async def test_message_history_is_pre_filled(workspace, install_model):
+async def test_request_wrapper_counts_streams_and_substitutes_only_past_the_cap() -> None:
+    from evals.regression.fixtures import near_limit_history
+
+    model = _RequestCappedModel(echo_line("done"), max_requests=3)
+    history = near_limit_history(target_tokens=400)
+    for count, answer in enumerate(["done", "done", "done", CAP_STOP_TEXT], start=1):
+        history.append(ModelRequest(parts=[UserPromptPart("continue")]))
+        async with model.request_stream(history, None, ModelRequestParameters()) as stream:
+            async for _event in stream:
+                pass
+            history.append(stream.get())
+        assert model.request_count == count
+        assert model.last_output == answer
+    assert len(model.provider_usages) == 3
+
+
+async def test_message_history_is_pre_filled(
+    workspace: Path, install_model: Callable[[FunctionModel], None]
+) -> None:
     """A pre-filled ``message_history`` is carried into the run (the compaction probe needs this)."""
     install_model(echo_line("acknowledged"))
     prior = [
@@ -260,6 +361,8 @@ async def test_message_history_is_pre_filled(workspace, install_model):
 
     # The seeded prefix survives verbatim at the front of the run's history.
     assert record.messages[: len(prior)] == prior
+    assert record.request_count == 1
+    assert record.steps == 2
     prompts = [
         str(part.content)
         for message in record.messages
@@ -272,8 +375,8 @@ async def test_message_history_is_pre_filled(workspace, install_model):
 
 
 async def test_enable_compaction_wires_the_cascade_and_records_the_firing(
-    workspace, install_model, monkeypatch
-):
+    workspace: Path, install_model: Callable[[FunctionModel], None], monkeypatch: pytest.MonkeyPatch
+) -> None:
     """``enable_compaction`` wires the auto-compaction cascade end-to-end (ADR-0006; the probe-16 seam).
 
     A scripted ``FunctionModel`` streams a stub ~50-token usage, so the real window (1M) never triggers;
@@ -297,6 +400,7 @@ async def test_enable_compaction_wires_the_cascade_and_records_the_firing(
     )
 
     assert record.compaction_events >= 1
+    assert record.compaction_events_before_final_prompt == 0
 
 
 async def test_usage_reported_tracks_the_provider_even_when_compaction_drops_every_response(

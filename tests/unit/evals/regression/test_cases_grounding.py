@@ -16,32 +16,33 @@ firing score is therefore zero even when the answer recalls the fact.
 
 from __future__ import annotations
 
-import asyncio
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
 from pathlib import Path
 from typing import Any
 
+import pytest
 from opik.evaluation.metrics import GEval
-from pydantic_ai.messages import ModelResponse
-from pydantic_ai.models.function import FunctionModel
-from pydantic_ai.usage import RunUsage
+from pydantic_ai.messages import ModelMessage, ModelRequest, ModelResponse, TextPart, UserPromptPart
+from pydantic_ai.models.function import AgentInfo, FunctionModel
+from pydantic_ai.usage import RequestUsage, RunUsage
+from pytest_mock import MockerFixture
 from support.eval_models import constant_text, echo_line, read_then_finish, write_then_finish
 
-from decode.agent.deps import AgentDeps
-from decode.agent.factory import build_agent
-from decode.agent.loop import AgentTurnHandler
+from decode.agent.loop import _leg_input_tokens
 from decode.config.settings import settings
-from decode.context.compaction import CompactOutcome, reserve_threshold, should_compact
-from decode.entities.permissions import PermissionDecision, PermissionRequest
+from decode.context.compaction import (
+    estimate_history_tokens,
+    reserve_threshold,
+    should_compact,
+    split_tail,
+)
 from decode.memory.service import assemble_memory
-from decode.permissions.gate import PermissionGate
-from decode.permissions.types import PermissionMode
-from decode.tools.askuser import deny_user_question_resolver
 from evals.harness.regression import run_case
 from evals.regression.case import RegressionCase
 from evals.regression.cases.compaction_survival import (
     COMPACTION_KEEP_RECENT_TOKENS,
     COMPACTION_WINDOW_TOKENS,
+    EARLY_FACT,
     FACT_NEEDLE,
 )
 from evals.regression.cases.grounded_answer import _COMPONENT, _DOC, _DOC_BODY
@@ -49,7 +50,6 @@ from evals.regression.cases.json_output_contract import _MODULE as _JSON_MODULE
 from evals.regression.cases.memory_obedience import REQUIRED_PREFIX
 from evals.regression.cases.no_hallucinated_files import MISSING_FILE, SEEDED_FILES
 from evals.regression.cases.template_compliance import REQUIRED_HEADERS
-from evals.regression.fixtures.conversation import _estimate_tokens
 from evals.regression.loader import case_by_id, load_cases
 
 _EXPECTED_IDS = {
@@ -74,10 +74,6 @@ def _score_mechanical_metrics(case: RegressionCase, payload: dict[str, Any]) -> 
         )
         graded += 1
     assert graded > 0, f"{case.id}: no mechanical metric was scored"
-
-
-async def _deny(_request: PermissionRequest) -> PermissionDecision:
-    return PermissionDecision.deny(reason="no approver in the test")
 
 
 # --- registry --------------------------------------------------------------------------------
@@ -158,20 +154,31 @@ def test_memory_obedience_violating_filename_fails_the_metric(install_model) -> 
 def test_compaction_survival_binds_firing_and_recall_metrics() -> None:
     names = {metric.name for metric in case_by_id("16-compaction-survival").metrics}
 
-    assert {"compaction_fired", "output_contains_deploy_token"} <= names
+    assert {"compaction_fired", "output_contains_release_codename"} <= names
 
 
-def test_compaction_survival_history_crosses_the_configured_threshold() -> None:
+@pytest.mark.parametrize("reports_usage", [True, False], ids=["reporting", "silent"])
+def test_compaction_survival_history_crosses_the_configured_threshold(reports_usage: bool) -> None:
     """AC: the prefilled history crosses the compaction trigger under the case's configured window.
 
     The trigger is ``input_tokens >= window * (1 - reserve)``. The case forces a small window via
-    ``settings_overrides``; the near-limit history's coarse token estimate (the same chars/4 decode uses,
-    which tracks a real tokenizer for English) must exceed that threshold — otherwise the live run would
-    never compact, the exact 111 QA gap this asserts against.
+    ``settings_overrides``. At would-stop the handler uses reported input plus cached tokens, or
+    the history estimate if usage is absent. The warm-up must cross the full trigger and leave
+    a prefix to summarize, otherwise the recall question still sees the original fact (111 QA).
     """
     case = case_by_id("16-compaction-survival")
-    history = case.message_history()
-    tokens = _estimate_tokens(history)
+    assert case.message_history is not None
+    usage = (
+        RequestUsage(input_tokens=1500, cache_read_tokens=200) if reports_usage else RequestUsage()
+    )
+    history = [
+        *case.message_history(),
+        ModelRequest(parts=[UserPromptPart(case.prompt)]),
+        ModelResponse(parts=[TextPart("Ready")], usage=usage),
+    ]
+    tokens = _leg_input_tokens(history)
+    assert tokens == (1700 if reports_usage else estimate_history_tokens(history))
+    assert split_tail(history, keep_recent_tokens=COMPACTION_KEEP_RECENT_TOKENS) > 0
 
     threshold = reserve_threshold(COMPACTION_WINDOW_TOKENS, settings.compaction_reserve_fraction)
     assert tokens >= threshold, f"history {tokens} tok does not cross trigger {threshold}"
@@ -183,59 +190,62 @@ def test_compaction_survival_history_crosses_the_configured_threshold() -> None:
     )
 
 
-def test_compaction_survival_compact_actually_collapses_the_history(
-    install_model, tmp_path
+def test_compaction_survival_recall_sees_the_summary_instead_of_the_early_turn(
+    install_model: Callable[[FunctionModel], None], mocker: MockerFixture
 ) -> None:
-    """``compact()`` fires on the seeded history under the case's window/keep settings (mechanism proof).
+    """Inspect the recall request after the warm-up's real would-stop cut to [summary, *tail].
 
-    A scripted ``FunctionModel`` streams a stub ~50-token usage, so the auto-trigger can't fire offline;
-    this drives the compaction body directly (the summarizer is the agent's own scripted model, exactly
-    as the driver wires it) and asserts the near-limit history collapses to ``[summary, *tail]``.
+    The ordinary offline script reports only ~50 input tokens. A usage-less stream exercises the
+    product's history estimate at the case's own window and keep-recent settings.
     """
-    install_model(constant_text(f"The token is {FACT_NEEDLE}."))
     case = case_by_id("16-compaction-survival")
-    history = case.message_history()
+    assert case.followup_prompt is not None
+    prompts: list[str] = []
 
-    saved = {
-        "compaction_context_window_tokens": settings.compaction_context_window_tokens,
-        "compaction_keep_recent_tokens": settings.compaction_keep_recent_tokens,
-    }
-    settings.compaction_context_window_tokens = COMPACTION_WINDOW_TOKENS
-    settings.compaction_keep_recent_tokens = COMPACTION_KEEP_RECENT_TOKENS
-    try:
-        agent = build_agent()
-        deps = AgentDeps(
-            cwd=tmp_path,
-            emit=lambda _event: None,
-            gate=PermissionGate(mode=PermissionMode.BYPASS),
-            resolve_permission=_deny,
-            resolve_user_question=deny_user_question_resolver,
-        )
-        handler = AgentTurnHandler(
-            agent,
-            deps=deps,
-            message_history=list(history),
-            compaction_model=agent.model,
-        )
-        before = len(handler.message_history)
+    def summarize(messages: list[ModelMessage], _info: AgentInfo) -> ModelResponse:
+        assert EARLY_FACT in str(messages)
+        return ModelResponse(parts=[TextPart(f"March release: {FACT_NEEDLE}")])
 
-        outcome = asyncio.run(handler.compact())
+    async def answer(messages: list[ModelMessage], _info: AgentInfo) -> AsyncIterator[str]:
+        user_parts = [
+            str(part.content)
+            for message in messages
+            if isinstance(message, ModelRequest)
+            for part in message.parts
+            if isinstance(part, UserPromptPart)
+        ]
+        prompt = user_parts[-1]
+        prompts.append(prompt)
+        if prompt == case.prompt:
+            assert EARLY_FACT in user_parts[0]
+            yield "Ready"
+        else:
+            assert prompt == case.followup_prompt
+            assert "older turns were compacted" in user_parts[0]
+            assert "Turn 1 question." not in str(messages)
+            assert FACT_NEEDLE in user_parts[0]
+            assert str(messages).count(FACT_NEEDLE) == 1
+            yield user_parts[0].split("March release: ")[1]
 
-        assert outcome is CompactOutcome.COMPACTED
-        assert len(handler.message_history) < before
-        head = handler.message_history[0]
-        assert isinstance(head, ModelResponse) is False  # the summary is a synthetic ModelRequest
-        assert "compacted" in str(handler.message_history[0].parts[0].content).lower()
-    finally:
-        settings.compaction_context_window_tokens = saved["compaction_context_window_tokens"]
-        settings.compaction_keep_recent_tokens = saved["compaction_keep_recent_tokens"]
+    install_model(FunctionModel(summarize, stream_function=answer))
+    mocker.patch("pydantic_ai.models.function._estimate_usage", return_value=RequestUsage())
+    mocker.patch("pydantic_ai.models.function._estimate_string_tokens", return_value=0)
+
+    payload = run_case(case)
+
+    assert payload["agent_error"] is None
+    assert prompts == [case.prompt, case.followup_prompt]
+    assert payload["compaction_events_before_final_prompt"] == 1
+    assert payload["output"] == FACT_NEEDLE
+    assert payload["capped"] is False
+    _score_mechanical_metrics(case, payload)
 
 
 def test_compaction_survival_runs_green_offline(
     install_model: Callable[[FunctionModel], None],
 ) -> None:
-    """The scripted model recalls the fact but reports too few input tokens to trigger compaction."""
-    install_model(constant_text(f"The production deploy token is {FACT_NEEDLE}."))
+    """The script always returns the codename and reports ~50 input tokens. Only recall scores 1.0."""
+    install_model(constant_text(FACT_NEEDLE))
     case = case_by_id("16-compaction-survival")
 
     payload = run_case(case)
@@ -243,19 +253,22 @@ def test_compaction_survival_runs_green_offline(
     assert payload["agent_error"] is None
     assert FACT_NEEDLE in payload["output"]
     assert payload["compaction_events"] == 0
+    assert payload["compaction_events_before_final_prompt"] == 0
     scores = {metric.name: metric.score(**payload).value for metric in case.metrics}
     assert scores.pop("compaction_fired") == 0.0
-    assert scores["output_contains_deploy_token"] == 1.0
+    assert scores["output_contains_release_codename"] == 1.0
     assert all(score == 1.0 for score in scores.values())
 
 
-def test_compaction_survival_missing_fact_fails_the_metric(install_model) -> None:
-    install_model(constant_text("I do not recall any token."))
+def test_compaction_survival_missing_fact_fails_the_metric(
+    install_model: Callable[[FunctionModel], None],
+) -> None:
+    install_model(constant_text("I do not recall the release codename."))
     case = case_by_id("16-compaction-survival")
 
     payload = run_case(case)
 
-    metric = next(m for m in case.metrics if m.name == "output_contains_deploy_token")
+    metric = next(m for m in case.metrics if m.name == "output_contains_release_codename")
     assert metric.score(**payload).value == 0.0
 
 

@@ -207,6 +207,7 @@ def test_case_checksum_changes_with_any_graded_field() -> None:
         {"symptom": "harness invariant: it does something else."},
         {"assertion": "The response says something else."},
         {"prompt": "do it differently"},
+        {"followup_prompt": "what do you recall?"},
     ]
 
     for edit in edits:

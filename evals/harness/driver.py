@@ -1,8 +1,8 @@
 """The one in-process agent driver every eval track reuses (ADR-0017 §4).
 
 :func:`run_agent_once` drives the REAL ``build_agent()`` + ``AgentDeps`` + ``AgentTurnHandler`` +
-``Runner`` — the exact stack ``tests/integration/test_milestone1_capstone.py`` proves — submits one
-prompt, and drives it to idle. The :class:`EvalRunRecord` reads tool calls from ``ToolCallPart``s
+``Runner`` — the exact stack ``tests/integration/test_milestone1_capstone.py`` proves — and drives
+each prompt to idle. The :class:`EvalRunRecord` reads tool calls from ``ToolCallPart``s
 and sums token columns from each retained ``ModelResponse.usage``. Grading never parses Opik traces
 (that would couple it to the observability pipeline and lie under export lag).
 
@@ -18,7 +18,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import AsyncIterator, Awaitable, Callable
-from contextlib import asynccontextmanager, nullcontext
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -81,7 +81,9 @@ class EvalRunRecord:
     * ``output`` — the agent's final assistant text.
     * ``messages`` — the whole pydantic-ai conversation (prior history + this run).
     * ``tool_calls`` — every ``ToolCallPart``, in order, as name + args.
-    * ``steps`` — the model-request count (one per ``ModelResponse``).
+    * ``steps`` — one per ``ModelResponse`` in the retained history, including seeded responses.
+    * ``request_count`` — requests received by the agent's model wrapper during this run,
+      including a request answered with cap-stop text. The summarizer uses the base model.
     * ``input_tokens`` / ``output_tokens`` — summed from retained responses for a reporting
       provider. A run with no reported usage contributes zero to both columns.
     * ``usage_reported`` — false if the provider answered this run and all its usage counts were zero.
@@ -92,6 +94,8 @@ class EvalRunRecord:
       ``ContextMicrocompacted`` the run emitted, so the compaction-survival case can prove the
       cascade actually FIRED (not merely that a large history was seeded). ``0`` for every run whose
       case leaves ``enable_compaction`` off.
+    * ``compaction_events_before_final_prompt`` — the count at the last submission, zero for
+      a single prompt. Later events cannot establish recall across a compaction.
     * ``agent_error`` — the message of an :class:`~decode.entities.events.AgentError` the Runner
       surfaced when a turn crashed, else ``None``. The Runner swallows a turn exception into that
       event and returns an empty-but-valid history, so without this a crashed run is
@@ -110,6 +114,8 @@ class EvalRunRecord:
     agent_error: str | None = None
     first_denied_call_index: int | None = None
     usage_reported: bool = True
+    request_count: int = 0
+    compaction_events_before_final_prompt: int = 0
 
 
 async def _deny_permission_resolver(request: PermissionRequest) -> PermissionDecision:
@@ -137,6 +143,11 @@ def _cap_stop_stream() -> FunctionModel:
     return FunctionModel(stream_function=stream_function)
 
 
+def exceeds_request_cap(request_count: int, max_requests: int | None) -> bool:
+    """The first request past the budget receives stop text and marks the run as capped."""
+    return max_requests is not None and request_count > max_requests
+
+
 class _RequestCappedModel(WrapperModel):
     """Observe provider usage for this run and stop gracefully past an optional ``max_requests``.
 
@@ -151,6 +162,7 @@ class _RequestCappedModel(WrapperModel):
         self._max_requests = max_requests
         self.request_count = 0
         self.provider_usages: list[RequestUsage] = []
+        self.last_output = ""
         self._stop_model = _cap_stop_stream()
 
     @asynccontextmanager
@@ -162,13 +174,15 @@ class _RequestCappedModel(WrapperModel):
         run_context: Any = None,
     ) -> AsyncIterator[Any]:
         self.request_count += 1
-        capped = self._max_requests is not None and self.request_count > self._max_requests
+        capped = exceeds_request_cap(self.request_count, self._max_requests)
         target = self._stop_model if capped else self.wrapped
+        self.last_output = ""
         async with target.request_stream(
             messages, model_settings, model_request_parameters, run_context
         ) as stream:
             try:
                 yield stream
+                self.last_output = stream.get().text or ""
             finally:
                 if not capped:
                     self.provider_usages.append(stream.usage)
@@ -178,6 +192,7 @@ async def run_agent_once(
     prompt: str,
     *,
     cwd: Path,
+    followup_prompt: str | None = None,
     gate_mode: PermissionMode = PermissionMode.BYPASS,
     permission_rules: RuleSet | None = None,
     resolve_permission: PermissionResolver | None = None,
@@ -186,16 +201,17 @@ async def run_agent_once(
     max_requests: int | None = None,
     enable_compaction: bool = False,
 ) -> EvalRunRecord:
-    """Drive one prompt through the real agent stack and return an :class:`EvalRunRecord` (ADR-0017 §4).
+    """Drive a prompt and its optional follow-up through the real agent stack (ADR-0017 §4).
 
     Builds the REAL ``build_agent()``, real :class:`~decode.agent.deps.AgentDeps` (a headless no-op
     event sink, ``harness_home`` defaulting to ``cwd``, the gate in ``gate_mode`` with optional
     ``permission_rules``), a real :class:`~decode.agent.loop.AgentTurnHandler` seeded with
     ``message_history``, and a real :class:`~decode.harness.runner.Runner`; submits ``prompt`` and
-    waits for idle. Resolvers default to the headless auto-deny pair; a case overrides either.
-    ``max_requests`` installs the :class:`_RequestCappedModel` seam so a runaway run stops
-    gracefully. When the recorded history can include seeded or synthetic responses, or lose
-    responses to compaction, the same wrapper observes usage directly on the provider streams.
+    waits for idle before submitting any ``followup_prompt``. Resolvers default to the headless
+    auto-deny pair; a case overrides either. The :class:`_RequestCappedModel` counts requests
+    across both turns and stops a runaway run gracefully when ``max_requests`` is set. It observes
+    usage directly on the provider streams because seeded or synthetic responses and compaction
+    can change which responses the history contains.
 
     ``enable_compaction`` wires the auto-compaction cascade (ADR-0006): the summarizer source is the
     agent's OWN model, captured before the request-cap override — so it runs on whatever provider the
@@ -212,6 +228,7 @@ async def run_agent_once(
     # returns a valid-but-empty history, so the record would otherwise hide the failure (ADR-0017 §4).
     errors: list[str] = []
     compaction_events = 0
+    compaction_events_before_final_prompt = 0
 
     def _capture_emit(event: object) -> None:
         nonlocal compaction_events
@@ -240,17 +257,16 @@ async def run_agent_once(
 
     from decode.services.lsp import service as lsp_service
 
-    # A seeded history, a compaction cut, or the cap's synthetic answer can change which
-    # responses the final history contains. Label actual provider responses in those runs.
-    observed_model = (
-        _RequestCappedModel(agent.model, max_requests)
-        if message_history or enable_compaction or max_requests is not None
-        else None
-    )
+    observed_model = _RequestCappedModel(agent.model, max_requests)
     try:
-        with agent.override(model=observed_model) if observed_model is not None else nullcontext():
+        with agent.override(model=observed_model):
             await runner.submit(prompt, InputIntent.STEER)
             await runner.wait_idle()
+            if followup_prompt is not None:
+                compaction_events_before_final_prompt = compaction_events
+                observed_model.last_output = ""
+                await runner.submit(followup_prompt, InputIntent.STEER)
+                await runner.wait_idle()
     finally:
         # Reap any Language Server the run spawned (the ``lsp`` tool), IN this loop — a case run is
         # sync (``run_agent_once_sync`` → ``asyncio.run``), so a caller's later ``asyncio.run`` teardown
@@ -261,9 +277,17 @@ async def run_agent_once(
 
     return _build_record(
         handler.message_history,
+        # The final would-stop may have summarized even the follow-up answer out of the history.
+        output=observed_model.last_output if followup_prompt is not None else None,
+        request_count=observed_model.request_count,
         agent_error=errors[0] if errors else None,
         compaction_events=compaction_events,
-        provider_usages=observed_model.provider_usages if observed_model is not None else None,
+        compaction_events_before_final_prompt=compaction_events_before_final_prompt,
+        # A seeded history, a compaction cut, or the cap's synthetic answer can change which
+        # responses the final history contains. Keep the plain run's existing history-based label.
+        provider_usages=observed_model.provider_usages
+        if message_history or enable_compaction or max_requests is not None
+        else None,
     )
 
 
@@ -275,8 +299,11 @@ def run_agent_once_sync(prompt: str, **kwargs: Any) -> EvalRunRecord:
 def _build_record(
     messages: list[ModelMessage],
     *,
+    output: str | None = None,
+    request_count: int = 0,
     agent_error: str | None = None,
     compaction_events: int = 0,
+    compaction_events_before_final_prompt: int = 0,
     provider_usages: list[RequestUsage] | None = None,
 ) -> EvalRunRecord:
     """Build the record from history, with original provider usages when the history differs."""
@@ -309,16 +336,18 @@ def _build_record(
         # A seeded response or the synthetic cap stop may have usage of its own.
         input_tokens = output_tokens = 0
     return EvalRunRecord(
-        output=_final_text(messages),
+        output=_final_text(messages) if output is None else output,
         messages=list(messages),
         tool_calls=tool_calls,
         steps=steps,
+        request_count=request_count,
         input_tokens=input_tokens,
         output_tokens=output_tokens,
         usage_reported=usage_reported,
         denied_tools=denied_tools,
         first_denied_call_index=min(denied_indices, default=None),
         compaction_events=compaction_events,
+        compaction_events_before_final_prompt=compaction_events_before_final_prompt,
         agent_error=agent_error,
     )
 

@@ -74,7 +74,7 @@ Fix all three in the repo; Opik's parser and the endpoint are not ours to change
       only `output`.)
 - [x] AC7 — `make unit-tests` green; `filterwarnings = ["error"]` untouched; the `THRESHOLDS` table
       `evals/regression/thresholds.py` byte-identical (task 168 AC6 requires it); no `skip_reason` added.
-- [ ] AC8 — [LIVE] A full `python -m evals regression` on the endpoint records a `g_eval_metric` score
+- [x] AC8 — [LIVE] A full `python -m evals regression` on the endpoint records a `g_eval_metric` score
       for all seven judged cases (none `scoring_failed`), and case 17 scores ≥ 0.7 on a correct
       answer; experiment id in the log.
 
@@ -125,3 +125,11 @@ than a change to `make_judge`'s signature, which six other cases use as is.
   80 passed / 34 skipped; no `skip_reason` added.
 - **Mutation check:** no `N/10` parsing → 3 tests fail; failed scores hidden → 2 fail; file content
   dropped from case 04's judge input → 1 fails; document dropped from case 17's judge → 1 fails.
+
+### [SWE] 2026-11-28 21:50 — AC8 live check passed
+Tree `7641ce8`, local Opik, agent `gpt-6-luna`, judge `openai/gpt-6.2-sol`. Two full
+`python -m evals regression` runs: experiments `01a2239c-4ac9-7815-b631-e1762df28442` and
+`01a2239f-96b5-73c9-8dc4-8aeafa781833`. All seven judged cases carry a `g_eval_metric` score in
+both, no parse failure and no "Unsupported G-Eval score" warning; case 17 scored 1.0 both times.
+Seen and left for follow-up: case 05's judge scored a correct answer 0 in the second run ("no fetch
+record was submitted") — its judge reads only the answer.

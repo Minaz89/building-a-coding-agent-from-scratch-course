@@ -213,8 +213,9 @@ Cases 04, 05, 13, 14, 17, 18 and 19 bind `g_eval_metric`. Case 04's judge compar
 `calc.py` with its final snapshot alongside the agent's answer. Case 17's judge reads the entire
 seeded source document.
 
-Case 16 grades both `compaction_fired` (at least one full or microcompaction event) and
-`output_contains_deploy_token` (recall). The run payload's `input_tokens` and `output_tokens`
+Case 16 grades both `compaction_fired` (at least one full or microcompaction event before the
+recall prompt) and `output_contains_release_codename` (the final answer recalls the March release
+codename). The run payload's `input_tokens` and `output_tokens`
 carry provider counts. `usage_reported: false` marks a run whose provider answered without
 reporting usage.
 

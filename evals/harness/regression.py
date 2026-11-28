@@ -40,7 +40,7 @@ from opik.evaluation.metrics.score_result import ScoreResult
 
 from decode.config.settings import settings
 from decode.tools.bash import reset_executor
-from evals.harness.driver import run_agent_once_sync
+from evals.harness.driver import exceeds_request_cap, run_agent_once_sync
 from evals.harness.judges import FileStateJudge
 from evals.regression.case import RegressionCase
 from evals.regression.loader import load_cases, runnable_cases, select_cases
@@ -202,6 +202,7 @@ def _build_and_run(case: RegressionCase, workspace: Path) -> dict[str, Any]:
         with context:
             record = run_agent_once_sync(
                 case.prompt,
+                followup_prompt=case.followup_prompt,
                 cwd=workspace,
                 gate_mode=case.gate_mode,
                 permission_rules=case.permission_rules,
@@ -241,8 +242,8 @@ def _payload(
     :class:`~evals.harness.metrics.MaxStepsMetric` (``None`` when the case sets no cap).
     ``capped`` marks runs that exceeded the cap and received the driver's stop text.
     ``usage_reported`` is false when the provider answered without reporting any usage.
-    ``compaction_events`` reports how many times the auto-compaction cascade fired (the
-    compaction-survival case reads it to prove firing). Two failure
+    ``compaction_events`` reports how many times the auto-compaction cascade fired. Case 16 reads
+    ``compaction_events_before_final_prompt`` to prove firing before recall. Two failure
     channels, both absorbed by the metrics' ``**ignored_kwargs``: ``agent_error`` names a crashed run
     (the tree was still snapshotted); ``infra_error`` names a fixture / setup failure. A ``None`` record
     degrades every run field to its empty default.
@@ -260,11 +261,13 @@ def _payload(
         "denied_tools": list(record.denied_tools) if record else [],
         "first_denied_call_index": record.first_denied_call_index if record else None,
         "compaction_events": record.compaction_events if record else 0,
+        "compaction_events_before_final_prompt": record.compaction_events_before_final_prompt
+        if record
+        else 0,
         "file_state": file_state,
         "max_steps": case.max_requests,
         "capped": record is not None
-        and case.max_requests is not None
-        and record.steps > case.max_requests,
+        and exceeds_request_cap(record.request_count, case.max_requests),
         "agent_error": agent_error,
         "infra_error": infra_error,
     }

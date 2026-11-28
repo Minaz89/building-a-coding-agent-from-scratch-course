@@ -206,7 +206,8 @@ def case_checksum(case: RegressionCase) -> str:
     The regression analogue of :func:`task_checksum`: a Benchmark Task's content is a folder, a case's
     content is its declaration, so this hashes the fields that define what the case ASKS and how it is
     JUDGED — ``id`` / ``difficulty`` / ``tags`` / ``symptom`` / ``assertion`` / ``description`` /
-    ``prompt``. Every field is ``\0``-terminated so ``description="ab", symptom=""`` cannot collide
+    ``prompt``, followed by ``followup_prompt`` only when present (single-prompt checksums stay stable).
+    Every field is ``\0``-terminated so ``description="ab", symptom=""`` cannot collide
     with ``description="a", symptom="b"``, and the variable-length ``tags`` are preceded by their
     COUNT so a tag list cannot shift the fields behind it into another case's digest. Tags keep
     declaration order (a reordering IS an edit of the item's content, which is what Opik dedupes on).
@@ -228,6 +229,8 @@ def case_checksum(case: RegressionCase) -> str:
         case.description,
         case.prompt,
     )
+    if case.followup_prompt is not None:
+        parts += (case.followup_prompt,)
     for part in parts:
         digest.update(part.encode("utf-8"))
         digest.update(b"\0")

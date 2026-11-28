@@ -17,6 +17,8 @@ the declaration:
   full gate surface (default = headless ``BYPASS`` with the deny resolvers, mirroring ``run_agent_once``);
 * ``message_history`` — a builder for a pre-filled conversation (the compaction case needs a
   near-limit history);
+* ``followup_prompt`` — an optional second prompt submitted after the first turn reaches idle.
+  Its answer is the one the case grades;
 * ``max_requests`` — the model-request cap so a runaway case stops gracefully;
 * ``context`` — an optional context manager entered AROUND the run for a live resource the case
   needs alive during the run but not seeded as a file (the ``http.server`` web-fetch fixture);
@@ -123,6 +125,7 @@ class RegressionCase:
     source_trace_id: str | None = None
     thread_id: str | None = None
     fixed_in: str | None = None
+    followup_prompt: str | None = None
 
     def __post_init__(self) -> None:
         """Reject a case that could never grade, never slice, or never read.
