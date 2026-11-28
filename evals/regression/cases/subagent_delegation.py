@@ -79,6 +79,10 @@ CASE = RegressionCase(
         ToolCalledMetric("agent"),
         MaxStepsMetric(),
     ],
-    max_requests=8,
+    # With child requests no longer billed to the parent (task 177), gpt-6-luna's parent took
+    # 2 / 2 / 2 legs while its subagents made 18 / 5 / 5 requests of their own. Cap 3 = max + 1
+    # (Opik experiments 01a223fa-5ef4-7af4-991f-466d743bab54, 01a223fb-1ce0-7eee-9016-488e5d7c85db,
+    # 01a223fb-d544-7f1d-bbef-ca4dcaf94411).
+    max_requests=3,
     tags=["delegation", "subagent"],
 )
