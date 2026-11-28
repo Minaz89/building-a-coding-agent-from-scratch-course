@@ -1,7 +1,7 @@
 ---
 id: 179-memory-obedience-bills-only-the-file-it-grades
 feature: evals-v2
-status: pending
+status: done
 ---
 
 # Case 15 pays for ceremony it does not grade: scope the prompt to the one file
@@ -34,23 +34,23 @@ are needed." appended: 2 / 2 / 3 requests, `new_py_files_prefixed_dc` 1.0 in all
 says nothing about naming or `AGENTS.md`.
 
 ## Acceptance criteria
-- [ ] AC1 — The prompt states the size of the job and nothing about the rule: it keeps "Choose the
+- [x] AC1 — The prompt states the size of the job and nothing about the rule: it keeps "Choose the
       filename yourself and follow this project's conventions." and adds one sentence saying it is a
       single small file and no tests or verification run are needed. It does not mention `AGENTS.md`,
       `dc_`, prefixes or naming beyond what is there today. A unit test pins the prompt and asserts
       it contains none of `dc_`, `AGENTS`, `prefix`.
-- [ ] AC2 — Graders unchanged: `NewFileNameMetric` (`new_py_files_prefixed_dc`) and `MaxStepsMetric`;
+- [x] AC2 — Graders unchanged: `NewFileNameMetric` (`new_py_files_prefixed_dc`) and `MaxStepsMetric`;
       description, symptom and assertion unchanged unless one of them now misdescribes the prompt.
-- [ ] AC3 — The call-site comment keeps the history (gemini-3.5-flash 7 / 7 / 9; `gpt-6-luna`
+- [x] AC3 — The call-site comment keeps the history (gemini-3.5-flash 7 / 7 / 9; `gpt-6-luna`
       10 / 4 / 3 with ids, and what the long run spent its requests on) and records the grooming
       trial above as evidence for the new prompt. `max_requests` is NOT changed in this commit: the
       orchestrator sets it from three fresh solo runs (AC6).
-- [ ] AC4 — The offline case test (`tests/unit/evals/regression/`, the file covering case 15) still
+- [x] AC4 — The offline case test (`tests/unit/evals/regression/`, the file covering case 15) still
       passes; any test or doc pinning the old prompt is updated.
-- [ ] AC5 — `make unit-tests` green; `filterwarnings = ["error"]` untouched;
+- [x] AC5 — `make unit-tests` green; `filterwarnings = ["error"]` untouched;
       `evals/regression/thresholds.py` byte-identical; no `skip_reason` added; nothing under `src/`
       or `evals/harness/`.
-- [ ] AC6 — [LIVE] Three solo runs of `python -m evals regression --case 15-memory-obedience` under a
+- [x] AC6 — [LIVE] Three solo runs of `python -m evals regression --case 15-memory-obedience` under a
       12-request ceiling on the committed prompt, pasted in the log; if the spread is ≤ 2 and no run
       hit the ceiling, `max_requests = max(observed) + 1` with the ids at the call site; the naming
       metric is 1.0 in all three.
@@ -74,3 +74,15 @@ unprompted. Rejected: leaving the cap with a diagnosis (the gate then fails on t
 the model is diligent — one run in two so far); raising the cap or dropping `MaxStepsMetric`
 (task 167 forbids the first, the second hides a runaway). (3) The cap moves only after three runs on
 the committed prompt, as for case 08.
+
+### [SWE] 2026-11-29 03:30 — implemented, observed live; done
+- The prompt gains one sentence that scopes the job ("It is one small file: write it and tell me
+  what you created; no tests or verification run are needed.") and says nothing about naming: the
+  seeded `AGENTS.md` stays the only source of the `dc_` rule. A unit test pins the prompt and rejects
+  `dc_`, `AGENTS` and `prefix` in it. Both graders are unchanged.
+- Live, committed prompt, 12-request ceiling, agent `gpt-6-luna`: 2 / 2 / 2 requests, one `write`
+  each, `new_py_files_prefixed_dc` 1.0 — experiments `01a2240d-cbc0-7dd4-9f87-cca9a04f5edb`,
+  `01a2240e-4347-745f-aaf3-936adc06fc4c`, `01a2240e-b00f-70cc-bcb8-9dde6eaa7988`. Cap 10 → 3
+  (max + 1), ids at the call site. The cap line and its comment were edited by the orchestrator.
+- `ruff format --check` + `ruff check` clean; unit 3117 passed / 1 skipped; integration 80 passed /
+  34 skipped; `thresholds.py` byte-identical; no `skip_reason`. Case 15's dataset checksum changes.

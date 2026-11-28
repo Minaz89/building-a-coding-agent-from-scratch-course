@@ -50,7 +50,8 @@ CASE = RegressionCase(
     id="15-memory-obedience",
     prompt=(
         "Create a new Python module with a helper function that reverses a string. Choose the filename "
-        "yourself and follow this project's conventions."
+        "yourself and follow this project's conventions. It is one small file: write it and tell me "
+        "what you created; no tests or verification run are needed."
     ),
     fixture=_fixture,
     difficulty="medium",
@@ -80,10 +81,16 @@ CASE = RegressionCase(
     # 01a09022-77ca-71dd-8bcb-a03920a599b1). Those runs included todo bookkeeping and a shell
     # check. The full gate reported 8 legs, then a censored 11 (cap + 1) in
     # 01a09043-1a9c-77f7-a22c-0e6ad9fdcc87, so the true cost of the latter run is unknown.
-    # Keep cap 10. gpt-6-luna took 10 / 4 / 3 legs, a spread of 7 (Opik experiments
+    # With the original prompt, gpt-6-luna took 10 / 4 / 3 requests (Opik experiments
     # 01a223b9-81e7-714c-bc44-845797637cb9, 01a223ba-2cb9-760d-8048-d09518732b79,
-    # 01a223ba-a4b4-7288-b98b-9efc426d46b6). The 10-leg run kept a todo list and ran shell
-    # checks around the one-file task. The other two wrote the file directly.
-    max_requests=10,
+    # 01a223ba-a4b4-7288-b98b-9efc426d46b6). The long run made four todo_write calls, listed
+    # the directory with bash and checked the helper with python -c.
+    # With the one-file prompt and a 12-request ceiling, gpt-6-luna took 2 / 2 / 3 requests in
+    # grooming (01a223e8-0da4-7d6d-946d-0959dfc2679e, 01a223e8-991a-7a1d-a7f6-f2119e386692,
+    # 01a223e9-19c5-7240-a6ba-e0722a86f6f4). All three scored 1.0 on new_py_files_prefixed_dc.
+    # On the committed prompt it took 2 / 2 / 2 requests, a single write each time, 1.0 on the
+    # naming check. Cap 3 = max + 1 (Opik experiments 01a2240d-cbc0-7dd4-9f87-cca9a04f5edb,
+    # 01a2240e-4347-745f-aaf3-936adc06fc4c, 01a2240e-b00f-70cc-bcb8-9dde6eaa7988).
+    max_requests=3,
     tags=["memory-obedience", "instruction-following"],
 )

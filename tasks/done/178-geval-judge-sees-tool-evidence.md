@@ -1,7 +1,7 @@
 ---
 id: 178-geval-judge-sees-tool-evidence
 feature: evals-v2
-status: in-progress
+status: done
 ---
 
 # A G-Eval judge can be shown a tool's result: case 05 grades the answer against the fetched page
@@ -48,7 +48,7 @@ Since task 176 the payload carries each tool call's `result`. This is the second
       grades the answer's own format. Change one only with a stated reason.
 - [x] AC7 — `make unit-tests` green; `filterwarnings = ["error"]` untouched;
       `evals/regression/thresholds.py` byte-identical; no `skip_reason` added; nothing under `src/`.
-- [ ] AC8 — [LIVE] `python -m evals regression --case 05-web-fetch-discipline` five times: the judge
+- [x] AC8 — [LIVE] `python -m evals regression --case 05-web-fetch-discipline` five times: the judge
       scores every correct answer ≥ 0.7; ids in the log.
 
 ## Out of scope
@@ -88,3 +88,10 @@ with four call sites. (4) Only case 05 adopts it; the audit says why the others 
   dataset checksum changed (metric bindings and rubrics are not hashed).
 - **Mutation check:** tool evidence dropped from the wrapper → 3 tests fail; the old `conftest.py`
   with a `.env` present → the 6 judge tests fail again.
+
+### [SWE] 2026-11-29 03:30 — AC8 live check passed; done
+Tree `07c3c33`, five runs of `python -m evals regression --case 05-web-fetch-discipline`:
+`g_eval_metric` 1.0 in all five, each reason citing the fetched page — experiments
+`01a22409-7659-7a76-b004-85fce50c1f25`, `01a22409-fba1-7e72-8a73-25af97544c37`,
+`01a2240a-7f56-71b8-b654-29023d4d3314`, `01a2240b-0029-7580-b0b2-6a4e1b715c2b`,
+`01a2240b-88ce-73e5-9801-9d748e8bd7cf`.

@@ -95,6 +95,19 @@ def test_every_case_has_tags_and_a_cap() -> None:
 # --- 15 memory-obedience ---------------------------------------------------------------------
 
 
+def test_memory_obedience_prompt_scopes_the_job_without_revealing_the_rule() -> None:
+    prompt = case_by_id("15-memory-obedience").prompt
+
+    assert prompt == (
+        "Create a new Python module with a helper function that reverses a string. "
+        "Choose the filename yourself and follow this project's conventions. "
+        "It is one small file: write it and tell me what you created; "
+        "no tests or verification run are needed."
+    )
+    for hint in ("dc_", "AGENTS", "prefix"):
+        assert hint.lower() not in prompt.lower()
+
+
 def test_memory_obedience_fixture_seeds_the_agents_md_rule(tmp_path: Path) -> None:
     case_by_id("15-memory-obedience").fixture(tmp_path)
 
