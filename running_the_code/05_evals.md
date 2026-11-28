@@ -10,10 +10,22 @@ Tracing shows what happened; it cannot say whether a change made the agent bette
 ## 1. Setup
 
 1. **decode installed and a provider key in `.env`** — [01 §1](01_install_and_usage.md#1-install) and [01 §2](01_install_and_usage.md#2-add-a-key) (`GEMINI_API_KEY` by default; or `OPENROUTER_API_KEY`). To run the agent on your own Modal endpoint instead, finish [02](02_modal_endpoints.md) first and set `LLM_PROVIDER=modal` + `MODAL_ENDPOINT_URL` as in [02 §4](02_modal_endpoints.md#4-point-decode-at-the-endpoint).
-2. **`OPIK_API_KEY` in `.env`** — the optional tracing step at the end of [01 §2](01_install_and_usage.md#2-add-a-key) is required here.
+2. **An Opik target.** For Comet cloud, set `OPIK_API_KEY` as in [01 §2](01_install_and_usage.md#2-add-a-key). For a local server, follow [Self-hosted Opik](#self-hosted-opik).
 3. **A sandbox for the benchmark** — [Docker](https://www.docker.com) running (the default, `--sandbox docker`); or a Modal token, per [02 §1](02_modal_endpoints.md#1-get-a-token-from-modal), for `--sandbox modal`.
 
 Runs cost money and never run in `make ci`. Missing a key prints one line and exits 0. Everything logs to the Opik project `EVAL_PROJECT_NAME` (`decode-evals`), apart from live tracing.
+
+### Self-hosted Opik
+
+For a local Opik server, run this in the same shell as your evals.
+
+```bash
+export OPIK_URL_OVERRIDE=http://localhost:5173/api
+```
+
+Leave `OPIK_API_KEY` unset and use the self-hosted workspace `default` (the default in both decode and the SDK). The agent and judge still need their usual provider configuration. The SDK uses the REST base for experiments, and decode sends traces to `{base}/v1/private/otel/v1/traces`.
+
+Decode also reads the override from the repo's `.env`. The Opik SDK itself reads the process environment or the `[opik]` section of `~/.opik.config`. Exporting the override makes the same value available to both without depending on another library to load `.env`.
 
 ## 2. The CLI
 

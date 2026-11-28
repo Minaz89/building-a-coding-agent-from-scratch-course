@@ -1,7 +1,7 @@
 """Observability — decode's Opik tracing surface (ADR-0014).
 
-Presence-based via ``OPIK_API_KEY``: a silent no-op when unset, so decode is byte-identical without
-a key. Re-exports the public surface so callers write ``observability.init_tracing()``. Importing
+A key (``OPIK_API_KEY``) or a REST base (``OPIK_URL_OVERRIDE``) enables tracing.
+Re-exports the public surface so callers write ``observability.init_tracing()``. Importing
 this package is cheap and side-effect-free — nothing is configured until :func:`init_tracing` runs.
 """
 

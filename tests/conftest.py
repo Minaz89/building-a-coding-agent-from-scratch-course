@@ -104,15 +104,12 @@ def _no_context_window_probe(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
-def _no_opik_tracing(monkeypatch):
+def _no_opik_tracing(monkeypatch: pytest.MonkeyPatch) -> None:
     """Hermeticity guard — no test may configure real Opik export (ADR-0014 §7, task 091).
 
-    ``decode.config.settings.settings`` is built at import time and may have loaded a real
-    ``OPIK_API_KEY`` from a developer's local ``.env``. Once :func:`decode.observability.init_tracing`
-    is wired into ``run_app`` / the headless flows (tasks 092+), that key would make the suite configure
-    a live OTLP exporter to Comet on the first turn/run — a real network side effect. Mirroring
-    :func:`_no_real_provider_key`, we delete the env var and blank the singleton's key so
-    ``init_tracing()`` no-ops everywhere.
+    The settings singleton may have loaded a cloud key or a self-hosted REST base from the
+    developer's ``.env``. Clear both in the process environment and the singleton so a turn or
+    headless run cannot activate the OTLP exporter during an ordinary test.
 
     Span-asserting tracing tests opt in with their own fake key + ``logfire.testing``'s in-memory
     exporter (which wins, running after this conftest fixture) and reset the module flag via
@@ -120,10 +117,12 @@ def _no_opik_tracing(monkeypatch):
     ``Settings(_env_file=…)`` objects untouched by this singleton blanking.
     """
     monkeypatch.delenv("OPIK_API_KEY", raising=False)
+    monkeypatch.delenv("OPIK_URL_OVERRIDE", raising=False)
 
     from decode.config.settings import settings
 
     monkeypatch.setattr(settings, "opik_api_key", SecretStr(""), raising=False)
+    monkeypatch.setattr(settings, "opik_url_override", None)
 
 
 @pytest.fixture(autouse=True)

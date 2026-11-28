@@ -1,8 +1,8 @@
 """Fail-fast key preflight for ``make eval-benchmark`` / ``make eval-regression-dataset`` (ADR-0017 §9).
 
-Both targets drive the REAL agent (an inference key) and store the experiment in Opik (``OPIK_API_KEY``);
-without them the underlying command tracebacks deep in opik/inference. This module is the guard the
-Makefile runs FIRST — invoked as ``python -m evals.harness.keys``:
+Both targets drive the real agent and store the experiment in Opik. Comet cloud needs
+``OPIK_API_KEY``. A self-hosted Opik needs only its REST base in ``OPIK_URL_OVERRIDE``.
+The Makefile runs ``python -m evals.harness.keys`` before launching either target.
 
 * it reads the resolved decode ``settings`` (imported lazily), so a key set in ``.env`` counts, not just
   the process env — a plain ``$(GEMINI_API_KEY)`` shell check would miss the common ``.env`` case;
@@ -11,7 +11,7 @@ Makefile runs FIRST — invoked as ``python -m evals.harness.keys``:
 
 :func:`eval_keys_missing` is the ONE shared preflight for every eval track — this Makefile guard and
 the pre-merge threshold ritual (``evals/regression/test_thresholds.py`` calls it). The required set is provider-
-aware and settings-backed: ``OPIK_API_KEY`` plus the key of every provider the command will CALL
+aware and settings-backed: Opik configuration plus the key of every provider the command will CALL
 (``gemini`` → ``GEMINI_API_KEY``, ``openrouter`` → ``OPENROUTER_API_KEY``, ``modal`` →
 ``MODAL_ENDPOINT_URL``). Since the judge has its own provider (``EVAL_JUDGE_PROVIDER``, ADR-0022 §7)
 that is up to TWO keys: this one guard serves ``make eval-benchmark`` (drives the AGENT) and ``make
@@ -52,9 +52,9 @@ def eval_keys_missing(*, require_provider: bool = True) -> list[str]:
 
     The single shared, settings-backed, provider-aware key preflight for the whole suite (this
     Makefile guard and the pre-merge threshold gate both route through here, so they cannot drift). Reads the resolved decode ``settings`` (imported lazily so importing this module
-    stays cheap), so a key in ``.env`` counts — never a raw ``os.environ`` read. ``OPIK_API_KEY`` is
-    always required; after it come the inference keys, the AGENT's provider first and the JUDGE's
-    (:func:`evals.harness.judges.judge_provider`) second, deduplicated — when the two providers are
+    stays cheap), so a key in ``.env`` counts — never a raw ``os.environ`` read. The Opik check
+    accepts a URL override or an API key. Then come the inference keys, the AGENT's provider first
+    and the JUDGE's (:func:`evals.harness.judges.judge_provider`) second, deduplicated — when the two providers are
     the same, which is the default, the list is byte-identical to the pre-``EVAL_JUDGE_PROVIDER`` one.
 
     ``require_provider=False`` drops EVERY inference key, for the Opik-only commands that make no
@@ -66,7 +66,7 @@ def eval_keys_missing(*, require_provider: bool = True) -> list[str]:
     from evals.harness.judges import judge_provider
 
     missing: list[str] = []
-    if not settings.opik_api_key.get_secret_value().strip():
+    if not settings.opik_url_override and not settings.opik_api_key.get_secret_value().strip():
         missing.append("OPIK_API_KEY")
     if not require_provider:
         return missing

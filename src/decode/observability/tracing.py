@@ -1,8 +1,8 @@
 """Opik observability — the presence-based tracing init seam (ADR-0014).
 
 One :func:`init_tracing` wires the logfire integration + a settings-driven OTLP exporter to Opik,
-covering every pydantic-ai Agent in ONE global ``instrument_pydantic_ai`` call. With no
-``OPIK_API_KEY`` it is a silent no-op and decode is byte-identical. Export is configured
+covering every pydantic-ai Agent in ONE global ``instrument_pydantic_ai`` call. With neither an
+``OPIK_API_KEY`` nor an ``OPIK_URL_OVERRIDE`` it is a silent no-op. Export is configured
 programmatically from settings, never via global ``OTEL_*`` env vars — kitaru→zenml ships its own
 OpenTelemetry SDK, so polluting the global env could redirect its telemetry too. See ADR-0014 §5.
 """
@@ -24,9 +24,8 @@ from decode.observability.cost import OPIK_COST_ATTRIBUTE, span_cost_usd
 
 logger = logging.getLogger(__name__)
 
-# The Comet-cloud OTLP base used when ``opik_url_override`` is unset; the exporter appends
-# ``/v1/traces``, a self-hosted Opik overrides the whole base (ADR-0014 §2).
-_CLOUD_OTLP_BASE = "https://www.comet.com/opik/api/v1/private/otel"
+_CLOUD_REST_BASE = "https://www.comet.com/opik/api"
+_OTLP_PATH = "/v1/private/otel"
 
 # Opik's documented span-attribute prefix for "put this in the span's metadata" — and a ROOT span's
 # metadata is the trace's metadata (docs: integrations/opentelemetry, "Opik-specific span
@@ -94,9 +93,9 @@ def _with_cost(span: ReadableSpan) -> ReadableSpan:
 
 
 def init_tracing() -> bool:
-    """Configure Opik tracing when ``OPIK_API_KEY`` is present; a silent no-op otherwise (ADR-0014 §1-3).
+    """Configure Opik tracing when a key or a REST base is present (ADR-0014, Amendments).
 
-    Presence-based + idempotent; returns whether tracing is active. With no key it builds nothing,
+    Presence-based + idempotent; returns whether tracing is active. With neither it builds nothing,
     emits no span, and mutates no ``os.environ`` — decode is byte-identical. No
     :class:`InstrumentationSettings` is passed: the pydantic-ai defaults are exactly right, and an
     older format version would emit a deprecation warning that ``filterwarnings=["error"]`` turns
@@ -107,18 +106,16 @@ def init_tracing() -> bool:
         # ``logfire.configure`` is process-global, so a repeat call must not re-configure.
         return True
     key = settings.opik_api_key.get_secret_value()
-    if not key:
+    override = settings.opik_url_override
+    if not key and not override:
         return False
-    # ``rstrip("/")`` so a trailing-slash ``opik_url_override`` can't produce a ``//v1/traces``.
-    base = (settings.opik_url_override or _CLOUD_OTLP_BASE).rstrip("/")
-    exporter = OTLPSpanExporter(
-        endpoint=f"{base}/v1/traces",
-        headers={
-            "Authorization": key,
-            "Comet-Workspace": settings.opik_workspace,
-            "projectName": settings.opik_project_name,
-        },
-    )
+    base = (override or _CLOUD_REST_BASE).rstrip("/")
+    if not base.endswith(_OTLP_PATH):  # older tracer configs already include this path
+        base += _OTLP_PATH
+    headers = {"Authorization": key} if key else {}
+    headers["Comet-Workspace"] = settings.opik_workspace
+    headers["projectName"] = settings.opik_project_name
+    exporter = OTLPSpanExporter(endpoint=f"{base}/v1/traces", headers=headers)
     logfire.configure(
         send_to_logfire=False,
         # ``console=False`` is LOAD-BEARING, not tidiness: logfire's DEFAULT installs a
@@ -134,7 +131,7 @@ def init_tracing() -> bool:
     )
     logfire.instrument_pydantic_ai()
     _active = True
-    target = "self-hosted" if settings.opik_url_override else "cloud"
+    target = "self-hosted" if override else "cloud"
     logger.info("Opik tracing active — project=%s target=%s", settings.opik_project_name, target)
     return True
 

@@ -11,6 +11,8 @@ from __future__ import annotations
 from types import SimpleNamespace
 
 import pytest
+from pydantic import SecretStr
+from pytest_mock import MockerFixture
 
 from decode.config.settings import settings
 from evals.harness import keys
@@ -39,6 +41,20 @@ def test_missing_opik_key_is_reported(with_keys, mocker):
     mocker.patch.object(settings, "opik_api_key", SimpleNamespace(get_secret_value=lambda: "  "))
 
     assert keys.eval_keys_missing() == ["OPIK_API_KEY"]
+
+
+def test_self_hosted_opik_needs_only_the_inference_keys(
+    with_keys: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "opik_url_override", "http://localhost:5173/api")
+    monkeypatch.setattr(settings, "opik_api_key", SecretStr(""))
+    monkeypatch.setattr(settings, "eval_judge_provider", "gemini")
+
+    assert keys.eval_keys_missing() == []
+
+    monkeypatch.setattr(settings, "gemini_api_key", SecretStr(""))
+    assert keys.eval_keys_missing() == ["GEMINI_API_KEY"]
+    assert keys.eval_keys_missing(require_provider=False) == []
 
 
 def test_missing_gemini_key_is_reported(with_keys, mocker):
@@ -112,8 +128,11 @@ def test_main_returns_zero_when_keys_present(with_keys):
     assert keys.main() == 0
 
 
-def test_main_returns_one_and_prints_friendly_line_when_missing(mocker, capsys):
+def test_main_returns_one_and_prints_friendly_line_when_missing(
+    mocker: MockerFixture, capsys: pytest.CaptureFixture[str]
+) -> None:
     mocker.patch.object(settings, "llm_provider", "gemini")
+    mocker.patch.object(settings, "eval_judge_provider", "gemini")
     mocker.patch.object(settings, "opik_api_key", SimpleNamespace(get_secret_value=lambda: ""))
     mocker.patch.object(
         settings, "gemini_api_key", SimpleNamespace(get_secret_value=lambda: "gem-key")
@@ -123,10 +142,9 @@ def test_main_returns_one_and_prints_friendly_line_when_missing(mocker, capsys):
 
     assert exit_code == 1
     err = capsys.readouterr().err
-    assert "OPIK_API_KEY" in err
-    assert "skipped" in err.lower()
-    # No traceback — the guard is a one-liner, never a raise.
-    assert "Traceback" not in err
+    assert (
+        err == "evals: skipped — set OPIK_API_KEY to run (see the Evals block in .env.example).\n"
+    )
 
 
 # --- a judge on its own provider: both keys, deduped, agent first (task 170) ------------------------

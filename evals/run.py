@@ -4,6 +4,10 @@
 host-native (§8); ``suite`` runs the same cases against their natural-language assertions; ``mine``
 searches the live project for regressions worth a case; ``sync`` upserts the Opik surfaces. Deliberately imports no ``opik`` at module scope — the Opik harness is
 pulled in lazily by the tracks that need it, so building the CLI never needs keys or a network.
+
+For Comet cloud, set ``OPIK_API_KEY``. For a keyless self-hosted Opik, export
+``OPIK_URL_OVERRIDE=http://localhost:5173/api`` (the REST base) and use workspace ``default``.
+Decode reads ``.env``. The Opik SDK itself reads the process environment or ``~/.opik.config``.
 """
 
 from __future__ import annotations
@@ -286,7 +290,7 @@ def mine(preset: str, since: str | None, limit: int, as_json: bool) -> None:
     Searches the live Opik project (never `EVAL_PROJECT_NAME`) with the preset's filter, clusters
     every hit by its Signature — (preset, error, last tool, model) — and prints one table per
     signature with the trace ids to pick from; `--json` emits the same groups, uncapped, for task
-    164's case authoring. Read-only, so it skips friendly (no error) without `OPIK_API_KEY` alone;
+    164's case authoring. This read-only command skips when neither Opik setting is present;
     Opik + the harness are imported lazily so `--help` never needs keys or a network (ADR-0017 §1).
     """
     from evals.harness.keys import eval_keys_missing

@@ -4,7 +4,7 @@ Two hermetic layers: most tests patch the ``logfire.configure`` / ``instrument_p
 OTLP exporter boundary (the real HTTP exporter is never constructed — no network, no global
 provider mutation); one test uses ``logfire.testing``'s in-memory ``capfire`` to prove an
 active ``root_span`` emits a real span. The module ``_active`` flag is reset around every test;
-the rootdir ``_no_opik_tracing`` fixture blanks the key so the no-key path is the default.
+the rootdir ``_no_opik_tracing`` fixture clears the key and URL override before each test.
 """
 
 import contextlib
@@ -58,7 +58,7 @@ def mock_logfire(mocker):
     )
 
 
-# no key: presence-based silent no-op
+# Neither a key nor an override: silent no-op
 
 
 def test_init_tracing_without_key_returns_false_and_configures_nothing(mock_logfire):
@@ -123,7 +123,9 @@ def test_init_tracing_disables_the_logfire_console_exporter(fake_opik_key, mock_
     ]
 
 
-def test_init_tracing_builds_cloud_exporter_with_settings_headers(monkeypatch, mock_logfire):
+def test_init_tracing_builds_cloud_exporter_with_settings_headers(
+    monkeypatch: pytest.MonkeyPatch, mock_logfire: SimpleNamespace
+) -> None:
     monkeypatch.setattr(settings, "opik_api_key", SecretStr("k-123"), raising=False)
     monkeypatch.setattr(settings, "opik_workspace", "ws-A", raising=False)
     monkeypatch.setattr(settings, "opik_project_name", "proj-B", raising=False)
@@ -135,6 +137,11 @@ def test_init_tracing_builds_cloud_exporter_with_settings_headers(monkeypatch, m
         endpoint=_CLOUD_ENDPOINT,
         headers={"Authorization": "k-123", "Comet-Workspace": "ws-A", "projectName": "proj-B"},
     )
+    assert list(mock_logfire.exporter_cls.call_args.kwargs["headers"]) == [
+        "Authorization",
+        "Comet-Workspace",
+        "projectName",
+    ]
     # The OTLP exporter goes through the cost wrapper, then a BatchSpanProcessor handed to
     # logfire.configure — the chain that puts ``gen_ai.usage.cost`` on model spans (ADR-0014 §8).
     (wrapper,) = mock_logfire.bsp_cls.call_args.args
@@ -163,29 +170,42 @@ def test_init_tracing_header_carries_the_derived_per_env_project_name(monkeypatc
     assert kwargs["headers"]["projectName"] == "decode-local"
 
 
-def test_init_tracing_uses_url_override_base_when_set(monkeypatch, mock_logfire):
-    monkeypatch.setattr(settings, "opik_api_key", SecretStr("k"), raising=False)
-    monkeypatch.setattr(
-        settings, "opik_url_override", "http://localhost:5173/api/v1/private/otel", raising=False
+def test_keyless_self_hosted_tracing_sends_default_workspace_without_authorization(
+    monkeypatch: pytest.MonkeyPatch, mock_logfire: SimpleNamespace
+) -> None:
+    monkeypatch.delenv("OPIK_WORKSPACE", raising=False)
+    local = Settings(
+        _env_file=None, opik_url_override="http://localhost:5173/api", opik_project_name="proj-B"
     )
+    monkeypatch.setattr(tracing, "settings", local)
+
+    assert init_tracing() is True
+    mock_logfire.exporter_cls.assert_called_once_with(
+        endpoint="http://localhost:5173/api/v1/private/otel/v1/traces",
+        headers={"Comet-Workspace": "default", "projectName": "proj-B"},
+    )
+
+
+@pytest.mark.parametrize(
+    "base",
+    [
+        "http://localhost:5173/api",
+        "http://localhost:5173/api/",
+        "http://localhost:5173/api/v1/private/otel",
+        "http://localhost:5173/api/v1/private/otel/",
+    ],
+)
+def test_tracing_accepts_rest_and_legacy_otlp_bases(
+    base: str, monkeypatch: pytest.MonkeyPatch, mock_logfire: SimpleNamespace
+) -> None:
+    local = Settings(_env_file=None, opik_api_key=SecretStr("k"), opik_url_override=base)
+    monkeypatch.setattr(tracing, "settings", local)
 
     init_tracing()
 
     kwargs = mock_logfire.exporter_cls.call_args.kwargs
     assert kwargs["endpoint"] == "http://localhost:5173/api/v1/private/otel/v1/traces"
-
-
-def test_init_tracing_strips_a_trailing_slash_from_the_url_override(monkeypatch, mock_logfire):
-    """A trailing-slash ``opik_url_override`` must not produce a ``//v1/traces`` (task-091 review)."""
-    monkeypatch.setattr(settings, "opik_api_key", SecretStr("k"), raising=False)
-    monkeypatch.setattr(
-        settings, "opik_url_override", "http://localhost:5173/api/v1/private/otel/", raising=False
-    )
-
-    init_tracing()
-
-    kwargs = mock_logfire.exporter_cls.call_args.kwargs
-    assert kwargs["endpoint"] == "http://localhost:5173/api/v1/private/otel/v1/traces"
+    assert kwargs["headers"]["Authorization"] == "k"
 
 
 def test_init_tracing_logs_one_info_line_naming_project_and_target(

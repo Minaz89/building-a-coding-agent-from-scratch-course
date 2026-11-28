@@ -118,18 +118,18 @@ class Settings(BaseSettings):
     log_level: str = "INFO"
 
     # --- Observability: Opik (ADR-0014) ---
-    # Presence-based: a set ``opik_api_key`` (also the OTLP Authorization header) turns tracing on;
-    # empty → silent no-op, byte-identical (no spans, no network). Export is configured
+    # Either the API key or the URL override enables tracing. A supplied key goes in the OTLP
+    # Authorization header. With neither setting, tracing is a silent no-op. Export is configured
     # PROGRAMMATICALLY from these fields — never via global OTEL_* env vars — so kitaru→zenml's own
     # OpenTelemetry SDK is untouched (ADR-0014 §2).
     opik_api_key: SecretStr = SecretStr("")
-    opik_workspace: str = "default"  # the ``Comet-Workspace`` OTLP header
+    opik_workspace: str = "default"  # the Comet-Workspace header and the only OSS workspace
     # The ``projectName`` OTLP header (Opik groups traces by it). DERIVED: ``decode-<DECODE_ENV>``
     # unless explicitly set, so a trace always names the environment that produced it (ADR-0015 §8) —
     # the declared default below is cosmetic; :meth:`_derive_opik_project_name` supplies the real one.
     opik_project_name: str = "decode-local"
-    # The OTLP **base** URL: ``None`` → Comet cloud base; set to a self-hosted Opik base. The
-    # exporter appends ``/v1/traces``.
+    # Opik SDK REST base (e.g. http://localhost:5173/api). Unset uses Comet cloud.
+    # The tracer derives /v1/private/otel from it and also accepts the legacy OTLP base.
     opik_url_override: str | None = None
     # USD per MILLION tokens, for a PER-TOKEN model the genai-prices catalog does not know — an
     # OpenRouter slug missing from it is the case these exist for. Deliberately NOT the answer for

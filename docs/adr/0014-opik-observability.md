@@ -235,6 +235,18 @@ flowchart TD
     classDef off fill:#0f172a,stroke:#64748b,color:#cbd5e1
 ```
 
+## Amendments
+
+**2026-11-28 — keyless self-hosted Opik (task 171).**
+
+1. **§1, enablement.** A cloud API key or a URL override enables tracing and satisfies the Opik
+   part of the eval preflight. An open-source server uses workspace `default` and needs no key.
+   The tracer includes `Authorization` only when a key is present.
+2. **§2, endpoint.** `OPIK_URL_OVERRIDE` is the SDK's REST base, for example
+   `http://localhost:5173/api`. A single value now serves both experiments and traces.
+   The tracer appends `/v1/private/otel` unless the base already ends with that legacy suffix,
+   then appends `/v1/traces`. Comet cloud keeps its existing endpoint and headers.
+
 ## Consequences
 
 - **One global call covers every surface.** Adding a future pydantic-ai LLM call site is traced for
