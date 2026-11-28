@@ -14,9 +14,9 @@ without keys.
 
 The ``modal`` route is the one that needs an object rather than a string: its OpenAI-compatible
 endpoint needs a per-user ``base_url`` AND proxy-token auth, neither of which a bare LiteLLM model
-string can carry (GEval takes only ``model`` — a string — or a pre-built Opik model). Two more
-things are true of the Modal Auto Endpoint decode serves (SGLang + DFLASH speculative decoding), and
-both were found by running the judge against it, so :class:`ModalJudgeModel` carries the fixes:
+string can carry (GEval takes only ``model`` — a string — or a pre-built Opik model).
+:class:`ModalJudgeModel` carries the fixes found by running the judge against the OpenAI-compatible
+endpoint:
 
 * **No logprobs.** G-Eval asks for ``logprobs=True, top_logprobs=20`` whenever the model claims to
   support them (``g_eval/metric.py::_init_model``), and litellm advertises both for the openai
@@ -30,16 +30,31 @@ both were found by running the judge against it, so :class:`ModalJudgeModel` car
   switches it off through SGLang's ``chat_template_kwargs`` (verified live: the same prompt answers
   in 2 completion tokens with no ``reasoning_content``, against 115 with thinking on), and
   :data:`MODAL_JUDGE_TIMEOUT_S` still leaves 300 s of room for a long rubric.
+* **Score spelling.** An endpoint can ignore ``response_format`` and return an unambiguous score
+  such as ``"10/10"`` that Opik's parser cannot read. The model normalizes supported score forms
+  on the scoring call and logs unsupported replies before passing them to Opik unchanged.
 """
 
 from __future__ import annotations
 
-from typing import Any
+import json
+import logging
+import re
+from collections.abc import Mapping
+from decimal import Decimal, InvalidOperation
+from typing import TYPE_CHECKING, Any, override
 
 from opik.evaluation.metrics import GEval
+from opik.evaluation.metrics.base_metric import BaseMetric
+from opik.evaluation.metrics.score_result import ScoreResult
 from opik.evaluation.models.litellm.litellm_chat_model import LiteLLMChatModel
 
 from decode.config.settings import settings
+
+if TYPE_CHECKING:
+    from litellm.types.utils import ModelResponse
+
+logger = logging.getLogger(__name__)
 
 # The fixed default judge — a gemini judge provider maps here regardless of ``settings.gemini_model``
 # (ADR-0017 §7): a small, cheap, capable judge model, pinned so eval scores stay comparable. Re-pinned
@@ -71,14 +86,44 @@ MODAL_JUDGE_EXTRA_BODY: dict[str, Any] = {"chat_template_kwargs": {"enable_think
 _LOGPROB_PARAMS = frozenset({"logprobs", "top_logprobs"})
 
 
-class ModalJudgeModel(LiteLLMChatModel):
-    """A LiteLLM judge model that does not claim the logprob params (task 170).
+def normalize_judge_reply(reply: str) -> str:
+    """Return score JSON with an integer from 0 to 10, or raise ValueError for an unsupported reply."""
+    body = json.loads(reply)
+    if not isinstance(body, dict):
+        raise ValueError("Judge reply must be a JSON object")
 
-    The ONLY difference from its parent, and the whole reason the subclass exists: litellm
-    advertises ``logprobs``/``top_logprobs`` for the openai route the Modal Auto Endpoint speaks, so
+    score = body.get("score")
+    value: int | Decimal
+    if isinstance(score, str):
+        score = score.strip()
+        fraction = re.fullmatch(r"([0-9]+)\s*/\s*10", score)
+        try:
+            value = Decimal(fraction[1] if fraction else score)
+        except InvalidOperation as exc:
+            raise ValueError("Judge score is not numeric") from exc
+        if "_" in score or not value.is_finite():
+            raise ValueError("Judge score is not a finite numeric value")
+    elif type(score) is int:
+        value = score
+    else:
+        raise ValueError("Judge score must be an integer or a numeric string")
+
+    if not 0 <= value <= 10 or value != int(value):
+        raise ValueError("Judge score must be an integer from 0 to 10")
+    if type(score) is int:
+        return reply
+    body["score"] = int(value)
+    return json.dumps(body)
+
+
+class ModalJudgeModel(LiteLLMChatModel):
+    """A LiteLLM judge model for an OpenAI-compatible endpoint (tasks 170, 174).
+
+    LiteLLM advertises ``logprobs``/``top_logprobs`` for the openai route the Modal Auto Endpoint speaks, so
     ``GEval._init_model`` would set ``_log_probs_supported`` and every scoring call would ask for
     them — and the endpoint answers ``DFLASH speculative decoding does not support return_logprob
     yet``. Hiding the two here flips that one flag at construction, with no fork of G-Eval.
+    G-Eval's synchronous and asynchronous paths each read their provider response directly.
     """
 
     @property
@@ -90,6 +135,59 @@ class ModalJudgeModel(LiteLLMChatModel):
         cannot be bypassed while the cached lookup underneath still happens exactly once.
         """
         return super().supported_params - _LOGPROB_PARAMS
+
+    @override
+    def generate_provider_response(
+        self, messages: list[dict[str, Any]], **kwargs: Any
+    ) -> ModelResponse:
+        response = super().generate_provider_response(messages, **kwargs)
+        return (
+            self._normalize_scoring_response(response) if "response_format" in kwargs else response
+        )
+
+    @override
+    async def agenerate_provider_response(
+        self, messages: list[dict[str, Any]], **kwargs: Any
+    ) -> ModelResponse:
+        response = await super().agenerate_provider_response(messages, **kwargs)
+        return (
+            self._normalize_scoring_response(response) if "response_format" in kwargs else response
+        )
+
+    def _normalize_scoring_response(self, response: ModelResponse) -> ModelResponse:
+        # G-Eval reads the first choice's message via model_dump(). LiteLLM's Message is mutable,
+        # so we can update just that field and keep the rest of the provider response intact.
+        message = getattr(response.choices[0], "message", None) if response.choices else None
+        content = getattr(message, "content", None)
+        if message is not None and isinstance(content, str):
+            try:
+                normalized = normalize_judge_reply(content)
+            except ValueError:
+                pass
+            else:
+                message.content = normalized
+                return response
+        logger.warning(
+            "Unsupported G-Eval score reply from %s: %s", self.model_name, str(content)[:200]
+        )
+        return response
+
+
+class FileStateJudge(BaseMetric):
+    """Give a G-Eval judge the agent's answer and one file from the final Workspace snapshot."""
+
+    def __init__(self, judge: GEval, *, path: str) -> None:
+        super().__init__(name=judge.name, track=False)
+        self.judge = judge
+        self._path = path
+
+    def score(
+        self, output: str, file_state: Mapping[str, str], **ignored_kwargs: Any
+    ) -> ScoreResult:
+        content = file_state.get(self._path, "[file absent from snapshot]")
+        return self.judge.score(
+            output=f"Agent answer:\n{output}\n\nFinal file ({self._path}):\n{content}"
+        )
 
 
 def judge_provider() -> str:

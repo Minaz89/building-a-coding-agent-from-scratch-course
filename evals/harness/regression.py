@@ -41,6 +41,7 @@ from opik.evaluation.metrics.score_result import ScoreResult
 from decode.config.settings import settings
 from decode.tools.bash import reset_executor
 from evals.harness.driver import run_agent_once_sync
+from evals.harness.judges import FileStateJudge
 from evals.regression.case import RegressionCase
 from evals.regression.loader import load_cases, runnable_cases, select_cases
 
@@ -97,7 +98,7 @@ class CaseScopedMetric(BaseMetric):
     def score(self, case_id: Any = None, **kwargs: Any) -> ScoreResult | list[ScoreResult]:
         if case_id != self._case_id:
             return []
-        if kwargs.get("capped") and isinstance(self._inner, GEval):
+        if kwargs.get("capped") and isinstance(self._inner, (GEval, FileStateJudge)):
             return ScoreResult(
                 name=self.name,
                 value=0.0,

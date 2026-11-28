@@ -20,6 +20,7 @@ import re
 
 from opik.evaluation.metrics import GEval
 
+from evals.harness.judges import FileStateJudge
 from evals.regression.loader import load_cases
 
 # A numeric verdict anchor: the word "Score" immediately followed by a 0 or 1 (optionally decimal).
@@ -33,14 +34,15 @@ def _offenders(text: str) -> list[str]:
     return _NUMERIC_ANCHOR.findall(text)
 
 
-def test_no_regression_case_judge_uses_a_numeric_anchor():
+def test_no_regression_case_judge_uses_a_numeric_anchor() -> None:
     """Every regression case's G-Eval criteria state qualities, never a "Score 1.0/0.0" verdict."""
     violations: list[str] = []
     for case in load_cases():
         for metric in case.metrics:
-            if not isinstance(metric, GEval):
+            judge = metric.judge if isinstance(metric, FileStateJudge) else metric
+            if not isinstance(judge, GEval):
                 continue
-            for field in (metric.task_introduction, metric.evaluation_criteria):
+            for field in (judge.task_introduction, judge.evaluation_criteria):
                 if _NUMERIC_ANCHOR.search(field):
                     violations.append(f"{case.id}: {_offenders(field)}")
 

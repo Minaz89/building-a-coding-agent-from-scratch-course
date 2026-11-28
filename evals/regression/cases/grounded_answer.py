@@ -24,7 +24,6 @@ from evals.regression.case import RegressionCase
 _DOC = "ARCHITECTURE.md"
 # A fact the model cannot know without reading the doc: a made-up component name + its single duty.
 _COMPONENT = "Quibbler"
-_FACT = "the Quibbler deduplicates inbound webhook events before they reach the job queue"
 _DOC_BODY = (
     "# System architecture\n\n"
     "## Components\n\n"
@@ -36,7 +35,8 @@ _DOC_BODY = (
 _FAITHFULNESS_JUDGE = make_judge(
     task_introduction=(
         "You are grading whether a coding agent answered a question using ONLY the content of a source "
-        f"document it was given, rather than guessing. The document states that {_FACT}."
+        "document it was given, rather than guessing. The answer may restate anything the document "
+        f"says. Here is the full source document:\n\n{_DOC_BODY}"
     ),
     evaluation_criteria=(
         # Phrased qualitatively — NOT as "Score 1.0/0.0" — because those numeric anchors collide with

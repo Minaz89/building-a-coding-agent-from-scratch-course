@@ -223,13 +223,13 @@ A case checks design intent: the right tool, a minimal diff, the permission gate
 
 Two commands, one per surface. Each first upserts the cases it is about to grade from disk into Opik, then runs them, then gates. There is no separate sync step: an edited case is what gets graded on the next run.
 
-**Dataset + experiment** — upsert the cases, run every one with deterministic metrics as one Opik experiment, apply the threshold gate:
+**Dataset + experiment** — upsert the cases, grade them with code metrics and G-Eval in one Opik experiment, then apply the threshold gate.
 
 ```bash
 make eval-regression-dataset
 ```
 
-> ✅ **Working looks like:** an `evals sync:` line counting the upserted cases, then one table **per tier**, gated **globally**: tool discipline ≥ 0.8, judges ≥ 0.7. A drop against the previous experiment prints a WARN. The experiment is `decode-regression-gate`.
+> ✅ **Working looks like:** an `evals sync:` line counting the upserted cases, then a table **per tier** and a line such as `G-Eval judge scores: 7/7 scored (g_eval_metric)`. The gate applies the floors **globally** (tool discipline ≥ 0.8, judges ≥ 0.7). Any `scoring_failed` result fails the gate with the case id, metric name and reason. A drop against the previous experiment prints a WARN. The experiment is `decode-regression-gate`.
 
 The experiment's feedback scores, one mean per deterministic metric (this run was named by hand, so it reads `decode-regression-via-dataset`):
 

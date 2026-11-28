@@ -41,6 +41,7 @@ from evals.harness.regression import (
     scoped_name,
 )
 from evals.regression.case import RegressionCase
+from evals.regression.cases import diff_minimality
 from evals.regression.fixtures import near_limit_history
 
 if TYPE_CHECKING:
@@ -328,6 +329,44 @@ def test_case_scoped_metric_scores_only_its_own_item():
     assert on_match.value == 1.0
     assert on_match.name == inner.name
     assert off_match == []  # zero score results for a different case's item
+
+
+def test_diff_minimality_judge_receives_the_answer_and_final_file(mocker: MockerFixture) -> None:
+    case = diff_minimality.CASE
+    judge = diff_minimality._MINIMAL_DIFF_JUDGE
+    result = ScoreResult(name="g_eval_metric", value=1.0, reason="Only the rename changed.")
+    score = mocker.patch.object(judge, "score", return_value=result)
+    wrapped = next(metric for metric in _scoring_metrics([case]) if metric.name == "g_eval_metric")
+    final_file = "def _doubled(value):\n    return value * 2\n"
+    answer = "Renamed the helper."
+
+    scored = wrapped.score(
+        case_id=case.id, output=answer, file_state={"calc.py": final_file, "unrelated.py": "ignore"}
+    )
+
+    assert scored == result
+    score.assert_called_once()
+    judged_text = score.call_args.kwargs["output"]
+    assert answer in judged_text
+    assert final_file in judged_text
+    assert "unrelated.py" not in judged_text
+    assert diff_minimality._MODULE_BODY in judge.task_introduction
+
+
+def test_diff_minimality_judge_does_not_score_a_capped_case(mocker: MockerFixture) -> None:
+    case = diff_minimality.CASE
+    score = mocker.patch.object(diff_minimality._MINIMAL_DIFF_JUDGE, "score")
+    wrapped = next(metric for metric in _scoring_metrics([case]) if metric.name == "g_eval_metric")
+
+    result = wrapped.score(case_id=case.id, capped=True, output=CAP_STOP_TEXT, file_state={})
+
+    score.assert_not_called()
+    assert result == ScoreResult(
+        name="g_eval_metric",
+        value=0.0,
+        scoring_failed=True,
+        reason="run was capped; the judge never saw a real answer",
+    )
 
 
 def test_scoring_metrics_wrap_every_cases_metrics():

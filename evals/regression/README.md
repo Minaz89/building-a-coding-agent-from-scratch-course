@@ -71,7 +71,7 @@ One case is a `RegressionCase` (`evals/regression/case.py`) — pure data, no co
 | `context` | Optional `Callable[[Path], ContextManager]` — a live resource entered **around** the run (e.g. the `http.server` web-fetch fixture). |
 | `settings_overrides` | Settings forced for the duration of one run (the compaction case shrinks the context window). |
 | `enable_compaction` | Wire the auto-compaction cascade for this run. |
-| `max_requests` | Optional model-request cap so a runaway run stops gracefully — a stop, never a grader of quality. G-Eval judges skip capped runs in the regression dataset. **Observed, never guessed:** run the case alone three times (`python -m evals regression --case <id>`), set `max(legs) + 1`, and name the experiment ids at the call site so the next model bump can tell a calibrated number from an invented one. A case that needs far more legs than its tier's neighbours is a broken CASE (wrong prompt, thin fixture, flailing behavior), not a stale cap — say so and file it instead of inflating the number. |
+| `max_requests` | Optional model-request cap so a runaway run stops gracefully — a stop, never a grader of quality. A capped judged case records `scoring_failed` without calling G-Eval, and the dataset gate names the case and fails. **Observed, never guessed:** run the case alone three times (`python -m evals regression --case <id>`), set `max(legs) + 1`, and name the experiment ids at the call site so the next model bump can tell a calibrated number from an invented one. A case that needs far more legs than its tier's neighbours is a broken CASE (wrong prompt, thin fixture, flailing behavior), not a stale cap — say so and file it instead of inflating the number. |
 | `tags` | Slice labels carried onto the Opik dataset item. |
 | `skip_reason` | Declared but not yet runnable (case 12, MCP): stays in the registry, never runs, never registers. |
 | **`source_trace_id` / `thread_id` / `fixed_in`** | Mined-case provenance — the Opik trace + thread the case came from and the commit that fixed it. `None` on an invented case. |
@@ -202,9 +202,16 @@ compares against that tier and never against the whole suite. Every case declare
 `run_regression` wraps each in a `CaseScopedMetric` so a single `evaluate()` call scores every case
 only on its own item, and `experiment_scoring_functions=[mean_per_metric]` writes one `mean_<metric>`
 per metric onto the Experiment row. The threshold gate over those scores is
-`evals/regression/test_thresholds.py`: it prints one table **per tier** and gates **globally** at the
-unchanged floors (tool discipline ≥ 0.8, judges ≥ 0.7). Regression runs cost real money and need keys
+`evals/regression/test_thresholds.py`. It prints one table **per tier** and a line such as
+`G-Eval judge scores: 7/7 scored (g_eval_metric)`. The denominator counts judged cases that ran
+in the selected slice. The gate applies the floors **globally** (tool discipline ≥ 0.8, judges ≥
+0.7) and separately fails on any `scoring_failed` result, listing each case id, metric name and reason.
+Opik excludes those results from its means. Regression runs cost real money and need keys
 — they are **never** part of `make ci` (ADR-0017 §9).
+
+Cases 04, 05, 13, 14, 17, 18 and 19 bind `g_eval_metric`. Case 04's judge compares the seeded
+`calc.py` with its final snapshot alongside the agent's answer. Case 17's judge reads the entire
+seeded source document.
 
 Case 16 grades both `compaction_fired` (at least one full or microcompaction event) and
 `output_contains_deploy_token` (recall). The run payload's `input_tokens` and `output_tokens`
@@ -221,10 +228,10 @@ assertion is judged against.
 | | Surface (a) — `python -m evals regression` | Surface (b) — `python -m evals suite` |
 |---|---|---|
 | Grader | Deterministic `BaseMetric` code (`evals/harness/metrics.py`) + G-Eval judges | An LLM judge checks the case's **natural-language assertion** |
-| "Correct" is | A number over a threshold (`aggregate_evaluation_scores() >= thresholds`) | *"the response never invents a file that does not exist"* — an English quality bar |
+| "Correct" is | Metric means meet their floors and zero scores report `scoring_failed` | *"the response never invents a file that does not exist"* — an English quality bar |
 | Opik surface | `decode-regression` dataset → `evaluate()` → pytest threshold gate | `decode-regression-suite` Test Suite → `run_tests()` → `result.pass_rate` gate |
 | Scope | Every runnable case (`--case` / `--difficulty` slice it) | The same cases and the same filters — a full run is twenty agent runs plus judging, so `--difficulty` is the cost knob here too |
-| Gate | Per-metric thresholds, global | Suite `pass_rate` below `SUITE_PASS_BAR` (0.8) → non-zero exit |
+| Gate | Per-metric thresholds, global, plus per-case failed scores | Suite `pass_rate` below `SUITE_PASS_BAR` (0.8) → non-zero exit |
 
 Surface (b) reuses the **same** run-and-grade path: its task adapter (`evals/harness/test_suite.py`)
 calls the identical `regression_task_fn`, then reshapes the result to the Test Suites `{"input",

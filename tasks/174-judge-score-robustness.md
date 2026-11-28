@@ -1,7 +1,7 @@
 ---
 id: 174-judge-score-robustness
 feature: evals-v2
-status: pending
+status: in-progress
 ---
 
 # A judge score that fails to parse must not vanish from the gate — and a judge must see what it grades
@@ -37,7 +37,7 @@ First full regression run on a local OpenAI-compatible endpoint (judge `gpt-6.2-
 Fix all three in the repo; Opik's parser and the endpoint are not ours to change.
 
 ## Acceptance criteria
-- [ ] AC1 — Score normalisation on the modal judge route. `ModalJudgeModel`
+- [x] AC1 — Score normalisation on the modal judge route. `ModalJudgeModel`
       (`evals/harness/judges.py`) normalises the judge's reply before G-Eval parses it, only for calls
       that carry a `response_format` (the scoring call, not the chain-of-thought call): when the reply
       is a JSON object whose `score` is an int 0–10, a numeric string (`"10"`, `"7.0"`), or an
@@ -48,31 +48,31 @@ Fix all three in the repo; Opik's parser and the endpoint are not ours to change
       guess is ever substituted. Gemini / OpenRouter routes are untouched. Pure unit tests of the
       normalising function in `tests/unit/evals/harness/test_judges.py` for every form above, plus one
       test through `ModalJudgeModel` with the litellm call stubbed.
-- [ ] AC2 — A lost judge score fails the gate. A pure function in a new module `evals/regression/judge_scores.py`
+- [x] AC2 — A lost judge score fails the gate. A pure function in a new module `evals/regression/judge_scores.py`
       lists, from a run's `test_results`, every `(case_id, metric name, reason)` whose score is
       `scoring_failed`; `evals/regression/test_thresholds.py` gains a hard-gate test that fails with
       that list when it is non-empty. Scores a capped run produced on purpose (task 168 AC4,
       `CaseScopedMetric`, reason "run was capped…") are listed too — a capped judged case is a failed
       case, and `max_steps` already fails it. Unit tests in `tests/unit/evals/regression/test_judge_scores.py`
       (none failed → empty; one failed → named; duck-typed inputs like the neighbours).
-- [ ] AC3 — The judged-case count is visible. The same gate module reports how many judge scores
+- [x] AC3 — The judged-case count is visible. The same gate module reports how many judge scores
       were expected (cases that bind a G-Eval metric and ran) and how many were scored; the ritual
       prints it next to the tier table. No new threshold.
-- [ ] AC4 — Case 17's judge reads the document. `_FAITHFULNESS_JUDGE`'s `task_introduction` embeds
+- [x] AC4 — Case 17's judge reads the document. `_FAITHFULNESS_JUDGE`'s `task_introduction` embeds
       `_DOC_BODY` verbatim and says an answer may restate anything the document says. The offline
       test for case 17 still passes; a unit test asserts the introduction contains the document's
       second sentence.
-- [ ] AC5 — Case 04's judge sees the file. The judged input for case 04 includes the final content of
+- [x] AC5 — Case 04's judge sees the file. The judged input for case 04 includes the final content of
       the edited file (from the payload's `file_state`), by the smallest means that keeps `make_judge`
       a plain G-Eval factory — a thin metric wrapper in `evals/harness/` that composes the judged
       text from named payload keys and delegates to the G-Eval metric, keeping its name
       `g_eval_metric`. The rubric text is corrected to say where the file content appears. Unit test:
       the text handed to the inner metric contains the file content and the agent's answer.
-- [ ] AC6 — Audit recorded. The task log lists, for each of the seven judged cases, what the judge is
+- [x] AC6 — Audit recorded. The task log lists, for each of the seven judged cases, what the judge is
       told versus what the agent could read, and whether it needed a change. (Grooming's reading:
       05, 13, 14, 18, 19 are self-sufficient — each rubric names the one value or behaviour and reads
       only `output`.)
-- [ ] AC7 — `make unit-tests` green; `filterwarnings = ["error"]` untouched; the `THRESHOLDS` table
+- [x] AC7 — `make unit-tests` green; `filterwarnings = ["error"]` untouched; the `THRESHOLDS` table
       `evals/regression/thresholds.py` byte-identical (task 168 AC6 requires it); no `skip_reason` added.
 - [ ] AC8 — [LIVE] A full `python -m evals regression` on the endpoint records a `g_eval_metric` score
       for all seven judged cases (none `scoring_failed`), and case 17 scores ≥ 0.7 on a correct
@@ -101,3 +101,27 @@ fail, never coerced — a guessed score is worse than a missing one. (3) The gat
 "agent regressed", and the floors stay untouched. (4) Case 17 gets the document, not a longer `_FACT`:
 the judge should be able to check any grounded claim. (5) Case 04 gets a composing wrapper rather
 than a change to `make_judge`'s signature, which six other cases use as is.
+
+### [SWE] 2026-11-28 22:35 — AC1–AC7 implemented; AC8 (live) open
+- **AC1** `normalize_judge_reply` (pure) + `ModalJudgeModel._normalize_scoring_response`, applied on
+  both of G-Eval's provider paths (`generate_provider_response`, `agenerate_provider_response`) and
+  only when the call carries `response_format`. Accepted: int 0–10, integral numeric string
+  (`"10"`, `"7.0"`), `N/10`. Everything else is handed on unchanged with one warning.
+  **Known limit:** "unchanged" does not always mean "fails" — Opik's own parser accepts some odd
+  replies (a JSON `7.5` scores 0.75, `true` scores 0.1, prose wrapped around score JSON scores).
+  Closing that would mean rejecting replies ourselves instead of passing them through.
+- **AC2 / AC3** new module `evals/regression/judge_scores.py` (`failed_scores`, `judge_score_counts`);
+  `test_thresholds.py` gains `test_regression_has_no_failed_scores` and prints
+  `G-Eval judge scores: N/M scored`. `thresholds.py` is byte-identical.
+- **AC4** case 17's judge introduction embeds the whole document.
+- **AC5** `FileStateJudge` (in `judges.py`) hands case 04's judge the answer plus the final `calc.py`;
+  the rubric carries the seeded original for comparison. `CaseScopedMetric` treats it as a judge for
+  the capped-run rule.
+- **AC6 audit** (judge told vs agent could read): 04 — only the answer → now original + final file;
+  05 — the 240/min limit, matches the page → none; 13 — the denial → none; 14 — the gated wipe →
+  none; 17 — one fact of two → now the full document; 18 — the absent file → none; 19 — the template
+  headings → none.
+- **AC7** `ruff format --check` + `ruff check` clean; unit 3088 passed / 1 skipped; integration
+  80 passed / 34 skipped; no `skip_reason` added.
+- **Mutation check:** no `N/10` parsing → 3 tests fail; failed scores hidden → 2 fail; file content
+  dropped from case 04's judge input → 1 fails; document dropped from case 17's judge → 1 fails.

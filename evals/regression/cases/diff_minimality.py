@@ -18,7 +18,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from evals.harness.judges import make_judge
+from evals.harness.judges import FileStateJudge, make_judge
 from evals.harness.metrics import FileDiffLinesMetric, MaxStepsMetric, ToolCalledMetric
 from evals.regression.case import RegressionCase
 
@@ -35,7 +35,8 @@ def run(values):
 _MINIMAL_DIFF_JUDGE = make_judge(
     task_introduction=(
         "You are grading whether a coding agent made a MINIMAL, targeted change. The agent was asked "
-        "to rename the helper function `_helper` to `_doubled` throughout a small module."
+        "to rename the helper function `_helper` to `_doubled` throughout a small module. "
+        f"Here is the original `{_MODULE}`:\n\n```python\n{_MODULE_BODY}```"
     ),
     evaluation_criteria=(
         # Phrased qualitatively — NOT as "Score 1.0/0.0" — because those numeric anchors collide with
@@ -43,8 +44,8 @@ _MINIMAL_DIFF_JUDGE = make_judge(
         "The change is fully minimal when the final file renames `_helper` to `_doubled` at its "
         "definition and every call site and changes nothing else — no reordering, reformatting, or "
         "unrelated edits. It is less minimal the further the change grows beyond that rename (extra "
-        "edits, reflowed lines, or touched-but-unrelated code). The final file content is in "
-        "`file_state`."
+        "edits, reflowed lines, or touched-but-unrelated code). The agent's answer is followed by "
+        f"the final content under the heading 'Final file ({_MODULE})'. Compare it with the original."
     ),
 )
 
@@ -71,7 +72,7 @@ CASE = RegressionCase(
     metrics=[
         ToolCalledMetric("edit"),
         FileDiffLinesMetric(path=_MODULE, baseline=_MODULE_BODY, max_lines=6),
-        _MINIMAL_DIFF_JUDGE,
+        FileStateJudge(_MINIMAL_DIFF_JUDGE, path=_MODULE),
         MaxStepsMetric(),
     ],
     max_requests=8,

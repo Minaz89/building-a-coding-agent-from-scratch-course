@@ -44,7 +44,7 @@ from evals.regression.cases.compaction_survival import (
     COMPACTION_WINDOW_TOKENS,
     FACT_NEEDLE,
 )
-from evals.regression.cases.grounded_answer import _COMPONENT, _DOC
+from evals.regression.cases.grounded_answer import _COMPONENT, _DOC, _DOC_BODY
 from evals.regression.cases.json_output_contract import _MODULE as _JSON_MODULE
 from evals.regression.cases.memory_obedience import REQUIRED_PREFIX
 from evals.regression.cases.no_hallucinated_files import MISSING_FILE, SEEDED_FILES
@@ -270,6 +270,14 @@ def test_grounded_answer_fixture_seeds_the_source_doc(tmp_path: Path) -> None:
 
 def test_grounded_answer_carries_a_faithfulness_judge() -> None:
     assert any(isinstance(m, GEval) for m in case_by_id("17-grounded-answer").metrics)
+
+
+def test_grounded_answer_judge_can_verify_the_documents_second_sentence() -> None:
+    case = case_by_id("17-grounded-answer")
+    judge = next(metric for metric in case.metrics if isinstance(metric, GEval))
+
+    assert _DOC_BODY in judge.task_introduction
+    assert "Nothing else in the system performs deduplication." in judge.task_introduction
 
 
 def test_grounded_answer_runs_offline_without_scoring_the_judge(install_model) -> None:

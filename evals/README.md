@@ -67,6 +67,10 @@ weighting it by token probabilities. It also switches Qwen's thinking off
 (`chat_template_kwargs.enable_thinking=false`), because a thinking judge spends minutes restating
 the rubric before the one line G-Eval parses, and runs under a 300 s timeout instead of opik's 60 s
 default. The Qwen-specific `extra_body` and logprob workarounds apply only to G-Eval.
+On scoring calls with `response_format`, the model also normalizes integer-valued score strings
+such as `"7.0"` and `"7 / 10"` to JSON integers. Unsupported replies go to Opik unchanged and
+produce a warning with the model name and the first 200 characters. The dataset gate reports
+`g_eval_metric` coverage and fails on scores Opik marks `scoring_failed`.
 Consequence worth remembering: **scores from a logprob judge and a non-logprob judge are
 not directly comparable** — a modal judge's numbers are a baseline for *itself*, so don't read a
 gemini-judged gate against a modal-judged one and call the delta a regression.

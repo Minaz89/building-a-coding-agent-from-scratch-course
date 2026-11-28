@@ -59,7 +59,7 @@ judges already run against a keyless local one with no code change (`LLM_PROVIDE
 - [x] AC5 — `make unit-tests` green; `filterwarnings = ["error"]` untouched;
       `evals/regression/thresholds.py` byte-identical; `evals/harness/judges.py` behaviour unchanged
       (G-Eval judges keep their pre-built `ModalJudgeModel`).
-- [ ] AC6 — [LIVE] On a keyless endpoint, `python -m evals suite --case smoke-read-tool` runs to a
+- [x] AC6 — [LIVE] On a keyless endpoint, `python -m evals suite --case smoke-read-tool` runs to a
       pass/fail verdict (no `SuiteJudgeRouteError`), and one `decode run` with
       `MODAL_REASONING_EFFORT=low` completes; ids in the log.
 
@@ -118,3 +118,13 @@ private cache key — or (b) exporting them process-wide, which would silently r
 - **Mutation check:** no restore of the environment → 4 tests fail; refusal only when BOTH tokens
   are set → 2 fail; effort not passed to the model → 2 fail.
 - **Open:** AC6 needs a live suite run and one `decode run` with `MODAL_REASONING_EFFORT=low`.
+
+### [SWE] 2026-11-28 22:36 — AC6 live check ran; a judge-evidence gap found (→ task 176)
+Tree `0af9621`, local Opik, keyless endpoint, agent `gpt-6-luna`, judge `openai/gpt-6.2-sol`.
+- `python -m evals suite --case smoke-read-tool` ran to a verdict with no `SuiteJudgeRouteError`:
+  suite `decode-regression-suite` v2, report `.decode/evals/suite-reports/20261128-190518-v2.json`.
+  The verdict was FAIL (1 of 3 assertions passed) although the answer was correct: the suite judge
+  sees only the final answer, so it could not confirm the quote matched the file. That is a defect
+  of what the judge is shown, not of this task's routing; filed as task 176.
+- `MODAL_REASONING_EFFORT=low decode run "Read note.txt …"` completed; trace
+  `01a2238c-8900-7aad-b73f-2e1890c49257` in project `decode-local`.

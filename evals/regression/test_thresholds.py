@@ -21,12 +21,14 @@ tier is forwarded to ``run_regression``, which names the experiment after the sl
 
 The module stays thin on purpose. It runs the case suite ONCE (a session-scoped fixture over
 :func:`evals.harness.regression.run_regression`) and then delegates every judgement to the pure,
-offline-tested helpers in :mod:`evals.regression.thresholds`:
+offline-tested helpers in :mod:`evals.regression.thresholds` and :mod:`evals.regression.judge_scores`:
 
-* the absolute per-metric threshold table is the HARD gate — :func:`evaluate_thresholds` fails the run
+* the absolute per-metric threshold table supplies the floors — :func:`evaluate_thresholds` fails the run
   when any metric falls below its floor (tool-discipline ≥ 0.8, judges ≥ 0.7). It gates GLOBALLY: the
   floors are the same whichever tiers ran (ADR-0022 §8 — thresholds are reported per tier, gated once);
-* the per-tier report is a READABLE signal — one table per tier via the same WARN channel;
+* failed scores also fail the gate, with the case id, metric name, and reason for each;
+* the per-tier report is a READABLE signal — one table per tier and the number of judge scores
+  received out of those expected, via the same WARN channel;
 * the baseline compare is a SOFT signal — it fetches the previous experiment by its stable name and
   WARNs on per-metric regressions, but never fails the gate (usable on day one with no baseline).
 """
@@ -40,8 +42,10 @@ from typing import TYPE_CHECKING
 import pytest
 
 from evals.harness.keys import eval_keys_missing
+from evals.regression.judge_scores import failed_scores, judge_score_counts
 from evals.regression.loader import load_cases
 from evals.regression.thresholds import (
+    JUDGE_METRIC_NAME,
     BaselineCandidate,
     baseline_scores_from_feedback,
     compare_to_baseline,
@@ -102,13 +106,33 @@ def test_regression_meets_absolute_thresholds(regression_result: EvaluationResul
     assert report.passed, format_failures(report)
 
 
+def test_regression_has_no_failed_scores(regression_result: EvaluationResult) -> None:
+    """Hard gate for scores that Opik excluded from the aggregate means."""
+    failures = failed_scores(regression_result.test_results)
+    assert not failures, "regression metrics failed to score:\n" + "\n".join(
+        f"  - {case_id} / {name}: {reason or 'no reason supplied'}"
+        for case_id, name, reason in failures
+    )
+
+
 def test_per_tier_scores_are_reported(regression_result: EvaluationResult) -> None:
-    """The readable signal: one table per Difficulty Tier, WARNed, never gated (ADR-0022 §8)."""
-    tiers = {case.id: case.difficulty for case in load_cases()}
+    """Report one table per Difficulty Tier and the judge score count (ADR-0022 §8)."""
+    cases = load_cases()
+    tiers = {case.id: case.difficulty for case in cases}
+    judged_case_ids = {
+        case.id
+        for case in cases
+        if any(metric.name == JUDGE_METRIC_NAME for metric in case.metrics)
+    }
 
-    by_tier = scores_by_tier(regression_result.test_results, tiers)
+    test_results = regression_result.test_results
+    by_tier = scores_by_tier(test_results, tiers)
+    expected, scored = judge_score_counts(test_results, judged_case_ids)
 
-    _warn(format_tier_scores(by_tier))
+    _warn(
+        f"{format_tier_scores(by_tier)}\n"
+        f"G-Eval judge scores: {scored}/{expected} scored ({JUDGE_METRIC_NAME})"
+    )
     # Not a gate (the floors stay global) — but an empty report means the dataset items and the
     # registry disagree on case ids, which would print a table of nothing forever.
     assert by_tier, "no result carried a known case id — the dataset and the registry disagree."
@@ -139,7 +163,7 @@ def test_baseline_compare_surfaces_deltas(
     regressions = [delta for delta in deltas if delta.regressed]
     if regressions:
         _warn(
-            "per-metric regressions vs baseline (absolute thresholds remain the hard gate): "
+            "per-metric regressions vs baseline (report only): "
             + ", ".join(f"{d.name} {d.delta:+.3f}" for d in regressions)
         )
 

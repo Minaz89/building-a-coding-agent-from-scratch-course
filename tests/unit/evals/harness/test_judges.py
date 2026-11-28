@@ -13,19 +13,173 @@ and the completion kwargs switch Qwen's thinking off under a 300 s timeout. Both
 
 from __future__ import annotations
 
+import json
+import logging
+from typing import TYPE_CHECKING, Any
+
 import pytest
+from litellm.types.utils import ModelResponse
 from opik.evaluation.metrics import GEval
 from opik.evaluation.models.litellm.litellm_chat_model import LiteLLMChatModel
+from opik.exceptions import BaseLLMError
 from pydantic import SecretStr
 
 from evals.harness import judges
 from evals.harness.judges import DEFAULT_GEMINI_JUDGE
+
+if TYPE_CHECKING:
+    from pytest_mock import MockerFixture
 
 
 def test_explicit_override_wins(mocker) -> None:
     mocker.patch.object(judges.settings, "eval_judge_model", "openrouter/anthropic/claude")
     mocker.patch.object(judges.settings, "llm_provider", "gemini")
     assert judges.judge_model() == "openrouter/anthropic/claude"
+
+
+@pytest.mark.parametrize(
+    ("score", "expected"),
+    [
+        pytest.param(0, 0, id="zero"),
+        pytest.param(10, 10, id="ten"),
+        pytest.param("10", 10, id="integer-string"),
+        pytest.param("7.0", 7, id="integral-decimal-string"),
+        pytest.param(" 1e1 ", 10, id="integral-exponent-string"),
+        pytest.param("10/10", 10, id="fraction"),
+        pytest.param(" 7 / 10 ", 7, id="spaced-fraction"),
+    ],
+)
+def test_normalize_judge_reply_accepts_integral_scores(score: int | str, expected: int) -> None:
+    reply = json.dumps({"score": score, "reason": 'Reason with a quote: "yes"', "extra": "keep"})
+
+    normalized = json.loads(judges.normalize_judge_reply(reply))
+
+    assert type(normalized["score"]) is int
+    assert normalized == {
+        "score": expected,
+        "reason": 'Reason with a quote: "yes"',
+        "extra": "keep",
+    }
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        pytest.param('{"reason":"missing score"}', id="missing"),
+        pytest.param('{"score":null,"reason":"unknown"}', id="null"),
+        pytest.param('{"score":"high","reason":"good"}', id="word"),
+        pytest.param('{"score":"11/10","reason":"out of range"}', id="fraction-out-of-range"),
+        pytest.param('{"score":"7/5","reason":"wrong scale"}', id="wrong-denominator"),
+        pytest.param('{"score":"7.0/10","reason":"fraction numerator"}', id="decimal-numerator"),
+        pytest.param('{"score":7.5,"reason":"fractional"}', id="non-integral-number"),
+        pytest.param('{"score":7.0,"reason":"float"}', id="integral-json-float"),
+        pytest.param('{"score":"7.5","reason":"fractional"}', id="non-integral-string"),
+        pytest.param('{"score":"7.00000000000000000001","reason":"near seven"}', id="no-rounding"),
+        pytest.param('{"score":true,"reason":"boolean"}', id="boolean"),
+        pytest.param('{"score":-1,"reason":"too low"}', id="negative-integer"),
+        pytest.param('{"score":11,"reason":"too high"}', id="out-of-range-integer"),
+        pytest.param('{"score":"11","reason":"too high"}', id="out-of-range-string"),
+        pytest.param('{"score":"NaN","reason":"not finite"}', id="non-finite"),
+        pytest.param('[{"score":7,"reason":"array"}]', id="array"),
+        pytest.param("The answer is great.", id="plain-text"),
+        pytest.param('```json\n{"score":7,"reason":"good"}\n```', id="fenced-json"),
+    ],
+)
+def test_normalize_judge_reply_rejects_unsupported_scores(reply: str) -> None:
+    with pytest.raises(ValueError):
+        judges.normalize_judge_reply(reply)
+
+
+def test_modal_judge_normalizes_the_reply_read_by_both_geval_parsers(
+    mocker: MockerFixture,
+) -> None:
+    model = judges.ModalJudgeModel(
+        model_name="openai/Qwen/Qwen3", track=False, timeout=judges.MODAL_JUDGE_TIMEOUT_S
+    )
+    reply = '{"score":"10/10","reason":"The answer is grounded."}'
+
+    def completion(**kwargs: Any) -> ModelResponse:
+        # The score-shaped chain of thought must pass through untouched into the scoring prompt.
+        if "response_format" in kwargs:
+            assert reply in kwargs["messages"][0]["content"]
+        return ModelResponse(choices=[{"message": {"content": reply}}])
+
+    async def acompletion(**kwargs: Any) -> ModelResponse:
+        return completion(**kwargs)
+
+    sync_stub = mocker.patch.object(model, "_litellm_completion", side_effect=completion)
+    async_stub = mocker.patch.object(model, "_litellm_acompletion", side_effect=acompletion)
+    judge = GEval(
+        task_introduction="Judge grounding.",
+        evaluation_criteria="Is it grounded?",
+        model=model,
+        track=False,
+    )
+    cache_key = judge._chain_of_thought_cache_key()
+
+    sync_score = judge.score(output="An answer.")
+    # The stub coroutine completes immediately, so this exercises ascore without an event loop.
+    with pytest.raises(StopIteration) as finished:
+        judge.ascore(output="Another answer.").send(None)
+
+    assert sync_score.value == 1.0
+    assert sync_score.reason == "The answer is grounded."
+    assert finished.value.value == sync_score
+    assert sync_stub.call_count == 2  # chain of thought and score
+    async_stub.assert_awaited_once()  # the async score used the same cached chain of thought
+    assert hash(judge._chain_of_thought_cache_key()) == hash(cache_key)
+
+
+def test_modal_judge_passes_unreadable_scoring_content_through_and_warns_once(
+    mocker: MockerFixture, caplog: pytest.LogCaptureFixture
+) -> None:
+    model = judges.ModalJudgeModel(model_name="openai/Qwen/Qwen3", track=False)
+    reply = "unreadable response " * 11 + "past the character cap"
+    response = ModelResponse(choices=[{"message": {"content": reply}}])
+    mocker.patch.object(model, "_litellm_completion", return_value=response)
+
+    with caplog.at_level(logging.WARNING, logger=judges.__name__):
+        generated = model.generate_provider_response(
+            [{"role": "user", "content": "Judge the answer."}], response_format=object()
+        )
+
+    assert generated is response
+    assert generated.choices[0].message.content == reply
+    warnings = [record.getMessage() for record in caplog.records if record.name == judges.__name__]
+    assert len(warnings) == 1
+    assert model.model_name in warnings[0]
+    assert warnings[0].endswith(reply[:200])
+
+
+@pytest.mark.parametrize(
+    ("provider", "model_name"),
+    [
+        ("gemini", DEFAULT_GEMINI_JUDGE),
+        ("openrouter", "openrouter/openai/gpt-4o-mini"),
+    ],
+)
+def test_non_modal_judges_keep_opiks_default_parser(
+    mocker: MockerFixture, provider: str, model_name: str
+) -> None:
+    mocker.patch.object(judges.settings, "eval_judge_provider", provider)
+    mocker.patch.object(judges.settings, "eval_judge_model", "")
+    mocker.patch.object(judges.settings, "openrouter_model", "openai/gpt-4o-mini")
+    judge = judges.make_judge("Judge this answer.", "Is it relevant?")
+    model = judge._model
+    assert type(model) is LiteLLMChatModel
+    assert model.model_name == model_name
+    mocker.patch.object(
+        model,
+        "_litellm_completion",
+        side_effect=[
+            ModelResponse(choices=[{"message": {"content": "Check relevance."}}]),
+            ModelResponse(choices=[{"message": {"content": '{"score":"10/10","reason":"good"}'}}]),
+        ],
+    )
+    mocker.patch.object(judge, "score", GEval.score.__get__(judge))  # Score without Opik tracing.
+
+    with pytest.raises(BaseLLMError, match="Failed to calculate g-eval score"):
+        judge.score(output="A relevant answer.")
 
 
 def test_gemini_route_is_the_default(mocker) -> None:
