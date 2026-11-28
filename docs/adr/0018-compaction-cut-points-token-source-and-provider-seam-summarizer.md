@@ -139,3 +139,15 @@ flowchart TB
 - **Risks accepted**: a tail may now start with a `ModelResponse` — always preceded by the summary
   `ModelRequest`, so provider histories stay well-formed; `cache_read_tokens` semantics vary by
   provider (counted as occupancy — conservative in the safe direction).
+
+## Amendments
+
+**2026-11-28 — providers that omit usage (task 172).** Some OpenAI-compatible endpoints return
+zero usage on every response. A silent provider must still be able to trigger automatic compaction.
+
+1. **§§2, 4, occupancy after a leg.** When the history contains a `ModelResponse` and none has
+   `usage.input_tokens > 0`, seed the gauge with `estimate_history_tokens` over the current history.
+   This includes legs after a compaction. As in §4, omitting request overhead can only understate
+   occupancy, so the trigger can fire late. The estimate never inflates a provider number. The
+   last response with populated input usage supplies its exact input plus cache-read tokens.
+   A history without a response leaves the gauge at zero, which still suppresses both automatic tiers.

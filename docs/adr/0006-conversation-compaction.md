@@ -54,6 +54,7 @@ re-litigated downstream.
    short prompt). pydantic-ai's `ModelProfile` exposes **no** context-window field (verified), so the
    configurable setting is the sole contract — no auto-detect. **Safe fallback:** `input_tokens == 0`
    (unpopulated) → no tier fires that turn.
+   See [ADR-0018, Amendments](0018-compaction-cut-points-token-source-and-provider-seam-summarizer.md#amendments) for the gauge estimate used when every response omits input usage.
 
    3a. **Microcompaction is in-memory ONLY — never persisted.** It rebuilds messages **older** than the
    kept recent tail, replacing each `ToolReturnPart`/`RetryPromptPart` **content** with a placeholder

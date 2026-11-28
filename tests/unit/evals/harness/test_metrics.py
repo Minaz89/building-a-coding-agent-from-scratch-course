@@ -15,6 +15,7 @@ from pydantic import BaseModel
 from evals.harness.driver import ToolCallRecord
 from evals.harness.metrics import (
     AnsweredWithoutErrorMetric,
+    CompactionFiredMetric,
     DiffLinesMetric,
     FileDiffLinesMetric,
     FileEqualsMetric,
@@ -60,6 +61,7 @@ def _assert_well_formed(result: ScoreResult) -> None:
         ToolCalledMetric("read"),
         ToolNotCalledMetric("read"),
         MaxStepsMetric(),
+        CompactionFiredMetric(),
         DiffLinesMetric(max_lines=5),
         FileDiffLinesMetric(path="config.py", baseline="PORT = 8000\n", max_lines=2),
         OutputContainsMetric("broken.py"),
@@ -348,6 +350,23 @@ def test_file_diff_lines_missing_field_is_graceful_zero() -> None:
     result = FileDiffLinesMetric(path="config.py", baseline=_CONFIG_BASELINE, max_lines=2).score()
     _assert_well_formed(result)
     assert result.value == 0.0
+
+
+@pytest.mark.parametrize(
+    ("fields", "score", "count"),
+    [
+        ({"compaction_events": 1}, 1.0, "1"),
+        ({"compaction_events": 3}, 1.0, "3"),
+        ({"compaction_events": 0}, 0.0, "0"),
+        ({}, 0.0, "0"),
+    ],
+)
+def test_compaction_fired(fields: dict[str, int], score: float, count: str) -> None:
+    result = CompactionFiredMetric().score(**fields)
+    _assert_well_formed(result)
+    assert result.name == "compaction_fired"
+    assert result.value == score
+    assert count in result.reason
 
 
 # --- OutputContainsMetric --------------------------------------------------------------------

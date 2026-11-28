@@ -206,6 +206,11 @@ per metric onto the Experiment row. The threshold gate over those scores is
 unchanged floors (tool discipline ≥ 0.8, judges ≥ 0.7). Regression runs cost real money and need keys
 — they are **never** part of `make ci` (ADR-0017 §9).
 
+Case 16 grades both `compaction_fired` (at least one full or microcompaction event) and
+`output_contains_deploy_token` (recall). The run payload's `input_tokens` and `output_tokens`
+carry provider counts. `usage_reported: false` marks a run whose provider answered without
+reporting usage.
+
 ## Two regression surfaces — code metrics vs natural-language assertions
 
 There are **two** regression surfaces on purpose, and the contrast between them is the teaching point

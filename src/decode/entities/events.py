@@ -129,7 +129,7 @@ class ContextCompacted:
     """Full compaction ran at a would-stop boundary (ADR-0006 §4-6).
 
     The older turns were summarized into a synthetic head and dropped; ``before_tokens`` is the
-    provider-reported input-token count measured before compaction and ``kept_messages`` is how
+    occupancy gauge before compaction and ``kept_messages`` is how
     many recent verbatim messages were kept past the summary. Surfaced as a dim system line.
     """
 

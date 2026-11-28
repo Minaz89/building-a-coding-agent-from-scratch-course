@@ -31,6 +31,7 @@ from evals.harness.regression import (
     GATE_EXPERIMENT_NAME,
     CaseScopedMetric,
     RegressionSelectionError,
+    _payload,
     _scoring_metrics,
     experiment_config,
     make_regression_task_fn,
@@ -73,6 +74,34 @@ def _read_case(**overrides: object) -> RegressionCase:
 def _item(item_id: str, case: RegressionCase) -> dict[str, str]:
     """A FRESH dataset item for ``case`` — what the checksum-scoped selection matches on."""
     return {"id": item_id, "case_id": case.id, "checksum": case_checksum(case)}
+
+
+@pytest.mark.parametrize(
+    ("reported", "input_tokens", "output_tokens"),
+    [(False, 0, 0), (True, 31, 4), (None, 0, 0)],
+    ids=["silent", "reported", "no-record"],
+)
+def test_payload_labels_usage_reported(
+    reported: bool | None, input_tokens: int, output_tokens: int
+) -> None:
+    record = (
+        None
+        if reported is None
+        else EvalRunRecord(
+            output="done",
+            messages=[],
+            tool_calls=[],
+            steps=1,
+            input_tokens=input_tokens,
+            output_tokens=output_tokens,
+            usage_reported=reported,
+        )
+    )
+
+    payload = _payload(record, case=_read_case(), file_state={}, agent_error=None, infra_error=None)
+
+    assert payload["usage_reported"] is (reported is not False)
+    assert (payload["input_tokens"], payload["output_tokens"]) == (input_tokens, output_tokens)
 
 
 def test_task_fn_runs_a_case_and_returns_the_metric_payload(install_model):

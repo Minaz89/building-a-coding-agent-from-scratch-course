@@ -536,6 +536,21 @@ class JsonSchemaMetric(BaseMetric):
         )
 
 
+class CompactionFiredMetric(BaseMetric):
+    """Score a run on whether it emitted at least one full or microcompaction event."""
+
+    def __init__(self) -> None:
+        super().__init__(name="compaction_fired", track=False)
+
+    def score(self, compaction_events: Any = 0, **ignored_kwargs: Any) -> ScoreResult:
+        fired = _is_real_int(compaction_events) and compaction_events >= 1
+        return ScoreResult(
+            name=self.name,
+            value=1.0 if fired else 0.0,
+            reason=f"compaction_events={compaction_events!r} (at least one required).",
+        )
+
+
 class OutputContainsMetric(BaseMetric):
     """Score ``1.0`` when ``needle`` appears in the run's final assistant ``output`` text.
 

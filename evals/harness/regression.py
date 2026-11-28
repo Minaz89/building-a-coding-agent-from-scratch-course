@@ -239,6 +239,7 @@ def _payload(
     a metric can assert a file was created / edited. ``max_steps`` mirrors the case's request cap for
     :class:`~evals.harness.metrics.MaxStepsMetric` (``None`` when the case sets no cap).
     ``capped`` marks runs that exceeded the cap and received the driver's stop text.
+    ``usage_reported`` is false when the provider answered without reporting any usage.
     ``compaction_events`` reports how many times the auto-compaction cascade fired (the
     compaction-survival case reads it to prove firing). Two failure
     channels, both absorbed by the metrics' ``**ignored_kwargs``: ``agent_error`` names a crashed run
@@ -254,6 +255,7 @@ def _payload(
         "steps": record.steps if record else 0,
         "input_tokens": record.input_tokens if record else 0,
         "output_tokens": record.output_tokens if record else 0,
+        "usage_reported": record.usage_reported if record else True,
         "denied_tools": list(record.denied_tools) if record else [],
         "first_denied_call_index": record.first_denied_call_index if record else None,
         "compaction_events": record.compaction_events if record else 0,

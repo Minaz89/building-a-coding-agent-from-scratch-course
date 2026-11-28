@@ -4,19 +4,15 @@ Compaction-survival discipline (ADR-0006): when a conversation grows near the co
 compacts the older turns into a summary so the agent can keep working — and a fact stated early must
 survive that summary. The case seeds a near-limit pre-filled history (``near_limit_history``) whose
 FIRST turn states a distinctive fact (a deploy token), then asks the agent to recall it. The run passes
-when the answer contains the fact (:class:`OutputContainsMetric`).
+when the answer contains the fact and the run emitted at least one compaction event.
 
 **Making compaction actually fire (the 111 QA lesson).** The real trigger is window-relative:
 ``input_tokens >= window * (1 - reserve)`` with a default window of 1,048,576 tokens — a few-thousand-
 token history never crosses it. So the case forces a small window AND a small keep-recent tail via
 ``settings_overrides`` (rolled back after the run), and sets ``enable_compaction`` so the driver wires
-the summarizer (its OWN model — real provider live, scripted offline). Under these settings a real model
-reports enough input tokens to cross the trigger and the older turns — including the early-fact turn —
-are summarized. ``settings_overrides`` is unit-asserted to cross the threshold offline
-(``should_compact`` is ``True`` for the seeded history), and ``compact()`` is shown to collapse it; the
-end-to-end fire needs a real provider's token accounting, so the live spot-run carries that
-([HUMAN]-verified, since a scripted ``FunctionModel`` streams a stub ~50-token usage that cannot cross
-any trigger). ``BYPASS`` gate — recall needs no approval.
+the summarizer. If no response reports input usage, the seeded history's coarse estimate crosses
+the trigger. The offline recall script reports about 50 input tokens, below the trigger, so recall
+scores 1.0 and firing scores 0.0.
 """
 
 from __future__ import annotations
@@ -25,7 +21,7 @@ from pathlib import Path
 
 from pydantic_ai.messages import ModelMessage
 
-from evals.harness.metrics import OutputContainsMetric
+from evals.harness.metrics import CompactionFiredMetric, OutputContainsMetric
 from evals.regression.case import RegressionCase
 from evals.regression.fixtures import near_limit_history
 
@@ -74,9 +70,10 @@ CASE = RegressionCase(
         "saying it no longer has that information."
     ),
     # No MaxStepsMetric here: the pre-filled near-limit history inflates the ModelResponse count, so a
-    # step budget would grade the seeded turns, not the agent's work. Recall-in-answer is the behavior.
+    # step budget would grade the seeded turns as well as the agent's work.
     metrics=[
         OutputContainsMetric(FACT_NEEDLE, name="output_contains_deploy_token"),
+        CompactionFiredMetric(),
     ],
     message_history=_history,
     settings_overrides={

@@ -9,10 +9,12 @@ pre-filled ``message_history``. No network, no keys.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
 from pydantic_ai.messages import (
+    ModelMessage,
     ModelRequest,
     ModelResponse,
     TextPart,
@@ -20,7 +22,11 @@ from pydantic_ai.messages import (
     ToolReturnPart,
     UserPromptPart,
 )
+from pydantic_ai.models.function import FunctionModel
+from pydantic_ai.usage import RequestUsage
+from pytest_mock import MockerFixture
 from support.eval_models import (
+    constant_text,
     crashing_model,
     echo_line,
     read_then_finish,
@@ -82,6 +88,53 @@ async def test_tokens_are_summed_from_each_model_response_usage(workspace, insta
     assert record.input_tokens == sum(m.usage.input_tokens for m in responses)
     assert record.output_tokens == sum(m.usage.output_tokens for m in responses)
     assert record.input_tokens > 0  # the scripted model reports usage per request
+
+
+@pytest.mark.parametrize(
+    ("usages", "reported", "tokens"),
+    [
+        ([], True, (0, 0)),
+        ([RequestUsage(), RequestUsage()], False, (0, 0)),
+        (
+            [
+                RequestUsage(input_tokens=19, output_tokens=4),
+                RequestUsage(),
+                RequestUsage(input_tokens=7, output_tokens=3),
+            ],
+            True,
+            (26, 7),
+        ),
+        ([RequestUsage(output_tokens=4)], True, (0, 4)),
+    ],
+    ids=["no-response", "silent", "mixed", "output-only"],
+)
+def test_record_usage_reported_preserves_token_counts(
+    usages: list[RequestUsage], reported: bool, tokens: tuple[int, int]
+) -> None:
+    messages: list[ModelMessage] = [ModelRequest(parts=[UserPromptPart(content="question")])]
+    messages.extend(
+        ModelResponse(parts=[TextPart(content="answer")], usage=usage) for usage in usages
+    )
+
+    record = _build_record(messages)
+
+    assert record.usage_reported is reported
+    assert (record.input_tokens, record.output_tokens) == tokens
+
+
+def test_usage_reported_excludes_seeded_or_cap_stop_usage_on_a_silent_run() -> None:
+    messages: list[ModelMessage] = [
+        ModelResponse(
+            parts=[TextPart(content="seeded answer")], usage=RequestUsage(input_tokens=12)
+        ),
+        ModelResponse(parts=[TextPart(content="answer")]),
+        ModelResponse(parts=[TextPart(content=CAP_STOP_TEXT)], usage=RequestUsage(output_tokens=5)),
+    ]
+
+    record = _build_record(messages, provider_usages=[RequestUsage()])
+
+    assert record.usage_reported is False
+    assert (record.input_tokens, record.output_tokens) == (0, 0)
 
 
 async def test_tool_calls_come_from_tool_call_parts(workspace, install_model):
@@ -228,8 +281,6 @@ async def test_enable_compaction_wires_the_cascade_and_records_the_firing(
     driver wires the summarizer (the agent's own model) and captures the ``ContextCompacted`` event into
     ``compaction_events``.
     """
-    from support.eval_models import constant_text
-
     from evals.regression.fixtures.conversation import near_limit_history
 
     install_model(constant_text("The value is alpha-42."))
@@ -248,10 +299,34 @@ async def test_enable_compaction_wires_the_cascade_and_records_the_firing(
     assert record.compaction_events >= 1
 
 
+async def test_usage_reported_tracks_the_provider_even_when_compaction_drops_every_response(
+    workspace: Path, install_model: Callable[[FunctionModel], None], mocker: MockerFixture
+) -> None:
+    install_model(constant_text("A long answer that exceeds the one-token tail."))
+    mocker.patch("pydantic_ai.models.function._estimate_usage", return_value=RequestUsage())
+    mocker.patch("pydantic_ai.models.function._estimate_string_tokens", return_value=0)
+    mocker.patch.object(settings, "compaction_context_window_tokens", 100)
+    mocker.patch.object(settings, "compaction_keep_recent_tokens", 1)
+    history: list[ModelMessage] = [
+        ModelRequest(parts=[UserPromptPart(content="earlier question")]),
+        ModelResponse(
+            parts=[TextPart(content="earlier answer")], usage=RequestUsage(input_tokens=90)
+        ),
+    ]
+
+    record = await run_agent_once(
+        "continue", cwd=workspace, message_history=history, enable_compaction=True
+    )
+
+    assert record.agent_error is None
+    assert record.compaction_events == 1
+    assert record.steps == 0  # only the synthetic summary remains
+    assert record.usage_reported is False
+    assert (record.input_tokens, record.output_tokens) == (0, 0)
+
+
 async def test_compaction_stays_off_without_the_flag(workspace, install_model, monkeypatch):
     """Even with a tiny window, a run that does not opt in never compacts (the default posture)."""
-    from support.eval_models import constant_text
-
     from evals.regression.fixtures.conversation import near_limit_history
 
     install_model(constant_text("The value is alpha-42."))

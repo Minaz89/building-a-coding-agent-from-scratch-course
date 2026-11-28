@@ -31,6 +31,7 @@ from pydantic_ai.messages import (
 from pydantic_ai.models.function import AgentInfo, DeltaToolCall, FunctionModel
 from pydantic_ai.models.test import TestModel
 from pydantic_ai.usage import RequestUsage, RunUsage
+from pytest_mock import MockerFixture
 from support.noop_helper import register_noop
 
 from decode.agent import loop
@@ -1094,15 +1095,19 @@ async def test_leg_gauge_reads_last_response_not_cumulative_usage(agent, mocker)
     assert handler.last_input_tokens == 350
 
 
-def test_leg_input_tokens_last_populated_response_wins():
-    """A later UNPOPULATED (default) usage does not clobber the last populated one."""
+def test_leg_input_tokens_last_populated_response_wins() -> None:
+    """Neither a larger estimate nor a later usage-less response replaces provider usage."""
     messages: list[ModelMessage] = [
-        _user_msg("first"),
+        _user_msg(_HUGE_PROMPT),
         ModelResponse(parts=[TextPart(content="a")], usage=RequestUsage(input_tokens=100)),
-        ModelResponse(parts=[TextPart(content="b")], usage=RequestUsage(input_tokens=350)),
+        ModelResponse(
+            parts=[TextPart(content="b")],
+            usage=RequestUsage(input_tokens=300, cache_read_tokens=50),
+        ),
         ModelResponse(parts=[TextPart(content="c")]),  # default usage → input_tokens == 0
     ]
 
+    assert compaction.estimate_history_tokens(messages) > 350
     assert loop._leg_input_tokens(messages) == 350
 
 
@@ -1119,44 +1124,91 @@ def test_leg_input_tokens_adds_cache_read_tokens():
     assert loop._leg_input_tokens(messages) == 350
 
 
-def test_leg_input_tokens_all_unpopulated_is_zero():
-    """No ModelResponse with populated usage anywhere → 0 (ADR-0006 §3 safe fallback)."""
+def test_leg_input_tokens_all_unpopulated_uses_history_estimate() -> None:
     messages: list[ModelMessage] = [
-        _user_msg("first"),
-        ModelResponse(parts=[TextPart(content="a")]),  # default usage
-        _user_msg("second"),
-        ModelResponse(parts=[TextPart(content="b")]),  # default usage
+        _user_msg("question"),
+        _assistant_msg("response"),
+        _user_msg("next"),
+        ModelResponse(parts=[TextPart(content="done")], usage=RequestUsage(cache_read_tokens=100)),
     ]
 
+    assert loop._leg_input_tokens(messages) == compaction.estimate_history_tokens(messages) == 6
+
+
+@pytest.mark.parametrize("messages", [[], [_user_msg(_HUGE_PROMPT)]], ids=["empty", "request-only"])
+def test_leg_input_tokens_without_a_response_is_zero(messages: list[ModelMessage]) -> None:
     assert loop._leg_input_tokens(messages) == 0
 
 
-async def test_all_unpopulated_usage_leg_gauges_zero_and_never_compacts(agent, mocker):
-    """A whole leg of unpopulated usages → gauge 0 → the cascade fires nothing, even at a tiny window."""
-    mocker.patch.object(loop.settings, "compaction_context_window_tokens", 1)  # would fire if > 0
-    mocker.patch.object(loop.settings, "compaction_keep_recent_tokens", 10)
-
+async def test_usage_less_leg_triggers_microcompaction_at_the_estimated_occupancy(
+    agent: Agent, mocker: MockerFixture
+) -> None:
     messages: list[ModelMessage] = [
         _user_msg("go"),
-        ModelResponse(parts=[TextPart(content="a")]),  # default usage
-        ModelResponse(parts=[TextPart(content="b")]),  # default usage
+        _tool_call_msg("read", "r1"),
+        _tool_return_msg("read", "r1", "data" * 128),
+        _assistant_msg("done"),
     ]
+    mocker.patch.object(loop.settings, "compaction_context_window_tokens", 200)
+    mocker.patch.object(loop.settings, "compaction_keep_recent_tokens", 4)
+    emitted: list[events.Event] = []
+    handler = AgentTurnHandler(
+        agent, deps=_deps(emitted.append), compaction_model=_skeleton_summarizer()
+    )
+    mocker.patch.object(
+        agent, "iter", return_value=_StubIterCM(_StubRun(messages, cumulative_input=0))
+    )
+
+    await handler._run_turn(_ctx(0, "go", emitted), prompt="go")
+    estimate = compaction.estimate_history_tokens(messages)
+    assert handler.last_input_tokens == estimate
+    await handler._maybe_auto_compact()
+
+    assert events.ContextMicrocompacted(elided_count=1, before_tokens=estimate) in emitted
+    handler.clear()
+    assert handler.last_input_tokens == 0
+
+
+async def test_usage_less_model_compacts_and_keeps_a_gauge_on_the_next_leg(
+    agent: Agent, mocker: MockerFixture
+) -> None:
+    # FunctionModel normally invents both input and output usage. Silence its test counters.
+    mocker.patch("pydantic_ai.models.function._estimate_usage", return_value=RequestUsage())
+    mocker.patch("pydantic_ai.models.function._estimate_string_tokens", return_value=0)
+    window = 200
+    mocker.patch.object(loop.settings, "compaction_context_window_tokens", window)
+    mocker.patch.object(loop.settings, "compaction_keep_recent_tokens", 10)
+
+    history: list[ModelMessage] = [_user_msg(_HUGE_PROMPT), _assistant_msg("old answer")]
+    threshold = compaction.reserve_threshold(window, loop.settings.compaction_reserve_fraction)
+    assert compaction.estimate_history_tokens(history) >= threshold
     emitted: list[events.Event] = []
     handler = AgentTurnHandler(
         agent,
         deps=_deps(emitted.append),
+        message_history=history,
         compaction_model=_skeleton_summarizer(),
     )
-    run = _StubRun(messages, cumulative_input=100)  # cumulative is non-zero; per-response is 0
-    mocker.patch.object(handler._agent, "iter", return_value=_StubIterCM(run))
 
-    await handler._run_turn(_ctx(0, "go", emitted), prompt="go")
-    assert handler.last_input_tokens == 0
-    await handler._maybe_auto_compact()
+    with agent.override(model=_text_model("done")):
+        await _drive_collecting(handler, _ctx(0, "continue", emitted))()
+        compacted = [event for event in emitted if isinstance(event, events.ContextCompacted)]
+        assert len(compacted) == 1
+        assert compacted[0].before_tokens >= threshold
+        assert (
+            handler.last_input_tokens
+            == compaction.estimate_history_tokens(handler.message_history)
+            > 0
+        )
 
-    assert not [
-        e for e in emitted if isinstance(e, events.ContextCompacted | events.ContextMicrocompacted)
-    ]
+        await _drive_collecting(handler, _ctx(1, "follow up", emitted))()
+
+    assert (
+        handler.last_input_tokens == compaction.estimate_history_tokens(handler.message_history) > 0
+    )
+    assert not any(
+        m.usage.has_values() for m in handler.message_history if isinstance(m, ModelResponse)
+    )
 
 
 async def test_full_tier_compacts_through_the_turn(agent, tmp_path, mocker):
@@ -1481,9 +1533,11 @@ async def test_compaction_seeds_the_gauge_with_the_kept_history_estimate(agent, 
     assert handler.last_input_tokens < 999_999
 
 
-async def test_next_leg_overwrites_the_post_compaction_estimate(agent, mocker):
-    """The estimate is transient: the next leg's provider-authoritative number overwrites it, so a
-    compact→trigger→compact loop can never start from the estimate (rides task 126's stub seam)."""
+@pytest.mark.parametrize("reported_input", [4242, 0], ids=["provider", "usage-less"])
+async def test_next_leg_overwrites_the_post_compaction_estimate(
+    agent: Agent, mocker: MockerFixture, reported_input: int
+) -> None:
+    """The next leg uses reported input when available and otherwise measures the grown history."""
     mocker.patch.object(loop.settings, "compaction_keep_recent_tokens", 10)
     emitted: list[events.Event] = []
     handler = AgentTurnHandler(
@@ -1497,17 +1551,21 @@ async def test_next_leg_overwrites_the_post_compaction_estimate(agent, mocker):
     seeded = handler.last_input_tokens
     assert seeded == compaction.estimate_history_tokens(handler.message_history)
 
-    # The next leg reports its own per-request usage; _run_turn overwrites the estimate with it.
     messages: list[ModelMessage] = [
-        _user_msg("go"),
-        ModelResponse(parts=[TextPart(content="a")], usage=RequestUsage(input_tokens=4242)),
+        *handler.message_history,
+        _user_msg("continue"),
+        ModelResponse(
+            parts=[TextPart(content="done")], usage=RequestUsage(input_tokens=reported_input)
+        ),
     ]
-    run = _StubRun(messages, cumulative_input=4242)
+    run = _StubRun(messages, cumulative_input=reported_input)
     mocker.patch.object(handler._agent, "iter", return_value=_StubIterCM(run))
 
     await handler._run_turn(_ctx(0, "go", emitted), prompt="go")
 
-    assert handler.last_input_tokens == 4242
+    assert handler.last_input_tokens == (
+        reported_input or seeded + 3
+    )  # "continue" + "done": 3 tokens
     assert handler.last_input_tokens != seeded
 
 

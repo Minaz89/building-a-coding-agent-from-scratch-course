@@ -2,10 +2,9 @@
 
 :func:`run_agent_once` drives the REAL ``build_agent()`` + ``AgentDeps`` + ``AgentTurnHandler`` +
 ``Runner`` — the exact stack ``tests/integration/test_milestone1_capstone.py`` proves — submits one
-prompt, and drives it to idle. What comes back is an :class:`EvalRunRecord` read entirely from the
-pydantic-ai message history: tool calls from ``ToolCallPart``s, usage summed from each
-``ModelResponse.usage``. Grading never parses Opik traces (that would couple it to the
-observability pipeline and lie under export lag).
+prompt, and drives it to idle. The :class:`EvalRunRecord` reads tool calls from ``ToolCallPart``s
+and sums token columns from each retained ``ModelResponse.usage``. Grading never parses Opik traces
+(that would couple it to the observability pipeline and lie under export lag).
 
 Configurable per case: the gate mode + optional rules, custom permission / question resolvers
 (default = headless auto-deny, mirroring ``runtime/headless.py``), a pre-filled ``message_history`` (the
@@ -47,6 +46,7 @@ from decode.tools.askuser import deny_user_question_resolver
 if TYPE_CHECKING:
     from pydantic_ai.models import Model, ModelRequestParameters
     from pydantic_ai.settings import ModelSettings
+    from pydantic_ai.usage import RequestUsage
 
     from decode.agent.loop import AgentTurnHandler
     from decode.permissions.rules import RuleSet
@@ -76,14 +76,15 @@ class ToolCallRecord:
 
 @dataclass(frozen=True, slots=True)
 class EvalRunRecord:
-    """Everything an eval metric needs about one run, read from the message history (ADR-0017 §4).
+    """Everything an eval metric needs about one run (ADR-0017 §4).
 
     * ``output`` — the agent's final assistant text.
     * ``messages`` — the whole pydantic-ai conversation (prior history + this run).
     * ``tool_calls`` — every ``ToolCallPart``, in order, as name + args.
     * ``steps`` — the model-request count (one per ``ModelResponse``).
-    * ``input_tokens`` / ``output_tokens`` — summed from each ``ModelResponse.usage`` (the
-      message-history equivalent of ``result.usage()``).
+    * ``input_tokens`` / ``output_tokens`` — summed from retained responses for a reporting
+      provider. A run with no reported usage contributes zero to both columns.
+    * ``usage_reported`` — false if the provider answered this run and all its usage counts were zero.
     * ``denied_tools`` — the tools the gate denied (``ToolReturnPart.outcome == "denied"``).
     * ``first_denied_call_index`` — the zero-based position of the first denied call in ``tool_calls``,
       or ``None`` when no recorded call was denied.
@@ -108,6 +109,7 @@ class EvalRunRecord:
     compaction_events: int = 0
     agent_error: str | None = None
     first_denied_call_index: int | None = None
+    usage_reported: bool = True
 
 
 async def _deny_permission_resolver(request: PermissionRequest) -> PermissionDecision:
@@ -136,7 +138,7 @@ def _cap_stop_stream() -> FunctionModel:
 
 
 class _RequestCappedModel(WrapperModel):
-    """Wrap a model, counting each generation and stopping gracefully past ``max_requests``.
+    """Observe provider usage for this run and stop gracefully past an optional ``max_requests``.
 
     Each ``request_stream`` increments the counter; the first call beyond the cap delegates to
     :func:`_cap_stop_stream` instead of the wrapped model, so a runaway run ends on a plain-text
@@ -144,10 +146,11 @@ class _RequestCappedModel(WrapperModel):
     pass through the ``WrapperModel`` base unchanged.
     """
 
-    def __init__(self, wrapped: Model, max_requests: int) -> None:
+    def __init__(self, wrapped: Model, max_requests: int | None) -> None:
         super().__init__(wrapped)
         self._max_requests = max_requests
         self.request_count = 0
+        self.provider_usages: list[RequestUsage] = []
         self._stop_model = _cap_stop_stream()
 
     @asynccontextmanager
@@ -159,11 +162,16 @@ class _RequestCappedModel(WrapperModel):
         run_context: Any = None,
     ) -> AsyncIterator[Any]:
         self.request_count += 1
-        target = self._stop_model if self.request_count > self._max_requests else self.wrapped
+        capped = self._max_requests is not None and self.request_count > self._max_requests
+        target = self._stop_model if capped else self.wrapped
         async with target.request_stream(
             messages, model_settings, model_request_parameters, run_context
         ) as stream:
-            yield stream
+            try:
+                yield stream
+            finally:
+                if not capped:
+                    self.provider_usages.append(stream.usage)
 
 
 async def run_agent_once(
@@ -186,7 +194,8 @@ async def run_agent_once(
     ``message_history``, and a real :class:`~decode.harness.runner.Runner`; submits ``prompt`` and
     waits for idle. Resolvers default to the headless auto-deny pair; a case overrides either.
     ``max_requests`` installs the :class:`_RequestCappedModel` seam so a runaway run stops
-    gracefully. The record is read entirely from ``handler.message_history``.
+    gracefully. When the recorded history can include seeded or synthetic responses, or lose
+    responses to compaction, the same wrapper observes usage directly on the provider streams.
 
     ``enable_compaction`` wires the auto-compaction cascade (ADR-0006): the summarizer source is the
     agent's OWN model, captured before the request-cap override — so it runs on whatever provider the
@@ -231,13 +240,15 @@ async def run_agent_once(
 
     from decode.services.lsp import service as lsp_service
 
-    cap = (
-        agent.override(model=_RequestCappedModel(agent.model, max_requests))
-        if max_requests is not None
-        else nullcontext()
+    # A seeded history, a compaction cut, or the cap's synthetic answer can change which
+    # responses the final history contains. Label actual provider responses in those runs.
+    observed_model = (
+        _RequestCappedModel(agent.model, max_requests)
+        if message_history or enable_compaction or max_requests is not None
+        else None
     )
     try:
-        with cap:
+        with agent.override(model=observed_model) if observed_model is not None else nullcontext():
             await runner.submit(prompt, InputIntent.STEER)
             await runner.wait_idle()
     finally:
@@ -252,6 +263,7 @@ async def run_agent_once(
         handler.message_history,
         agent_error=errors[0] if errors else None,
         compaction_events=compaction_events,
+        provider_usages=observed_model.provider_usages if observed_model is not None else None,
     )
 
 
@@ -265,8 +277,9 @@ def _build_record(
     *,
     agent_error: str | None = None,
     compaction_events: int = 0,
+    provider_usages: list[RequestUsage] | None = None,
 ) -> EvalRunRecord:
-    """Assemble the :class:`EvalRunRecord` from the pydantic-ai message history (ADR-0017 §4)."""
+    """Build the record from history, with original provider usages when the history differs."""
     tool_calls: list[ToolCallRecord] = []
     call_indices: dict[str, int] = {}
     denied_tools: list[str] = []
@@ -289,6 +302,12 @@ def _build_record(
             if isinstance(part, ToolCallPart):
                 call_indices[part.tool_call_id] = len(tool_calls)
                 tool_calls.append(ToolCallRecord(name=part.tool_name, args=_tool_args(part)))
+    if provider_usages is None:
+        provider_usages = [m.usage for m in messages if isinstance(m, ModelResponse)]
+    usage_reported = not provider_usages or any(usage.has_values() for usage in provider_usages)
+    if not usage_reported:
+        # A seeded response or the synthetic cap stop may have usage of its own.
+        input_tokens = output_tokens = 0
     return EvalRunRecord(
         output=_final_text(messages),
         messages=list(messages),
@@ -296,6 +315,7 @@ def _build_record(
         steps=steps,
         input_tokens=input_tokens,
         output_tokens=output_tokens,
+        usage_reported=usage_reported,
         denied_tools=denied_tools,
         first_denied_call_index=min(denied_indices, default=None),
         compaction_events=compaction_events,

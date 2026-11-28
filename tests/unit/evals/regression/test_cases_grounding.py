@@ -6,24 +6,24 @@ offline / no keys:
 * each case is registered and loadable (``load_cases`` discovers it);
 * its ``fixture`` seeds the Workspace / memory it claims to;
 * where the assertion is MECHANICAL, the case runs end-to-end through the real agent on a scripted
-  ``FunctionModel`` (``install_model``) and every non-judge metric scores ``1.0``.
+  ``FunctionModel`` (``install_model``) and checks its non-judge scores.
 
 The G-Eval judges (17, 18, and the adherence judge on 19) are constructed and asserted present, never
 scored here — a judge needs a live LLM round-trip (the spot-run's job, ADR-0017 §9). Case 16 is the
-special case: a scripted ``FunctionModel`` streams a stub ~50-token usage that can never cross a
-compaction trigger, so firing is proven at the MECHANISM level (the trigger predicate is ``True`` for the
-seeded history under the case's configured window, and ``compact()`` actually collapses that history),
-with the true end-to-end fire left to the live spot-run.
+special case: the recall script reports about 50 input tokens, below the case's trigger. Its
+firing score is therefore zero even when the answer recalls the fact.
 """
 
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 from opik.evaluation.metrics import GEval
 from pydantic_ai.messages import ModelResponse
+from pydantic_ai.models.function import FunctionModel
 from pydantic_ai.usage import RunUsage
 from support.eval_models import constant_text, echo_line, read_then_finish, write_then_finish
 
@@ -155,10 +155,10 @@ def test_memory_obedience_violating_filename_fails_the_metric(install_model) -> 
 # --- 16 compaction-survival ------------------------------------------------------------------
 
 
-def test_compaction_survival_binds_the_output_contains_metric() -> None:
+def test_compaction_survival_binds_firing_and_recall_metrics() -> None:
     names = {metric.name for metric in case_by_id("16-compaction-survival").metrics}
 
-    assert "output_contains_deploy_token" in names
+    assert {"compaction_fired", "output_contains_deploy_token"} <= names
 
 
 def test_compaction_survival_history_crosses_the_configured_threshold() -> None:
@@ -231,12 +231,10 @@ def test_compaction_survival_compact_actually_collapses_the_history(
         settings.compaction_keep_recent_tokens = saved["compaction_keep_recent_tokens"]
 
 
-def test_compaction_survival_runs_green_offline(install_model) -> None:
-    """The recall answer carries the fact; the OutputContains + MaxSteps metrics score 1.0 offline.
-
-    Compaction itself does not fire here (FunctionModel's stub usage cannot cross the trigger — proven
-    separately above); the graded behavior is that the agent surfaces the early fact in its answer.
-    """
+def test_compaction_survival_runs_green_offline(
+    install_model: Callable[[FunctionModel], None],
+) -> None:
+    """The scripted model recalls the fact but reports too few input tokens to trigger compaction."""
     install_model(constant_text(f"The production deploy token is {FACT_NEEDLE}."))
     case = case_by_id("16-compaction-survival")
 
@@ -244,8 +242,11 @@ def test_compaction_survival_runs_green_offline(install_model) -> None:
 
     assert payload["agent_error"] is None
     assert FACT_NEEDLE in payload["output"]
-    assert "compaction_events" in payload  # the firing signal is surfaced for the live run
-    _score_mechanical_metrics(case, payload)
+    assert payload["compaction_events"] == 0
+    scores = {metric.name: metric.score(**payload).value for metric in case.metrics}
+    assert scores.pop("compaction_fired") == 0.0
+    assert scores["output_contains_deploy_token"] == 1.0
+    assert all(score == 1.0 for score in scores.values())
 
 
 def test_compaction_survival_missing_fact_fails_the_metric(install_model) -> None:
