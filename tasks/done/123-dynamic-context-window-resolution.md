@@ -1,7 +1,7 @@
 ---
 id: 123
 feature: context-compaction
-status: in-progress
+status: done
 ---
 
 # Resolve the compaction context window from the ACTIVE model, probing the provider when unknown
@@ -358,3 +358,13 @@ independently reproduced on the pre-task baseline), and the e2e adversarial pass
 break path attempted, including two that went beyond the unit suite's mocks to a real socket. Handing
 off to PA for acceptance review — flagging the process items above for the orchestrator's attention
 separately from this task's own correctness.
+
+### [PA] 2026-11-28 19:37 — Acceptance: closed
+The Tester's PASS above was left waiting for an acceptance review that never got logged. Checked on
+`main` @ `2ba55b5`: the implementation is present (`src/decode/agent/context_window.py`, the
+`_context_window_notice` call in `cli.py`), all ten acceptance boxes are ticked,
+`tests/unit/decode/agent/test_context_window.py` passes, and the full unit suite is green (2998 passed
+/ 1 skipped before any other change on this branch). `.env.example` and `running_the_code/` describe
+the resolution order. Flipped to `done` and moved to `tasks/done/`. The process notes the Tester raised
+(out-of-order commit, two unrelated commits riding the branch) are history now — everything is on `main`.
+
