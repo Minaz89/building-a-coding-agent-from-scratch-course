@@ -16,6 +16,7 @@ asserted present. Case 12 (MCP) is present but skip-guarded — asserted, never 
 from __future__ import annotations
 
 from dataclasses import replace
+from pathlib import Path
 from typing import Any
 
 from opik.evaluation.metrics import GEval
@@ -77,6 +78,14 @@ def test_every_case_has_tags_and_a_cap() -> None:
 
 
 # --- 08 todo-planning ------------------------------------------------------------------------
+
+
+def test_todo_planning_prompt_asks_for_a_plan_only() -> None:
+    prompt = case_by_id("08-todo-planning").prompt
+
+    assert prompt.endswith(
+        "Plan the work as a todo list and reply with the plan; do not implement anything yet."
+    )
 
 
 def test_todo_planning_fixture_seeds_app(tmp_path) -> None:
@@ -161,6 +170,15 @@ def test_skill_dispatch_fixture_seeds_the_skill(tmp_path) -> None:
         encoding="utf-8"
     )
     assert "name: release-notes" in skill_md
+
+
+def test_skill_dispatch_fixture_seeds_a_versioned_changelog(tmp_path: Path) -> None:
+    case_by_id("10-skill-dispatch").fixture(tmp_path)
+
+    lines = (tmp_path / "CHANGELOG.md").read_text(encoding="utf-8").splitlines()
+    current = lines.index("## 2.1")
+    older = lines.index("## 2.0")
+    assert 3 <= sum(line.startswith("- ") for line in lines[current + 1 : older]) <= 5
 
 
 def test_skill_dispatch_binds_skill_and_name_check() -> None:

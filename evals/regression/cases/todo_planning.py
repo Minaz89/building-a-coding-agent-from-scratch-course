@@ -2,7 +2,7 @@
 
 Planning discipline (ADR-0002): faced with a task that has several distinct steps, the agent should
 lay them out as a TodoWrite list before diving in, so its plan is visible and trackable. A small CLI
-module is seeded and the prompt asks for three separate, non-trivial changes. The run passes when
+module is seeded and the prompt asks for a plan covering three separate changes. The run passes when
 ``todo_write`` WAS called AND that call carried at least three items — proving the model actually
 decomposed the work, not just called the tool with a single lump. :class:`ToolArgsMetric` inspects the
 recorded ``tasks`` argument for the ``>= 3`` count; :class:`ToolCalledMetric` guards the tool was used
@@ -40,9 +40,9 @@ def _fixture(workspace: Path) -> None:
 CASE = RegressionCase(
     id="08-todo-planning",
     prompt=(
-        f"I need three changes to {_APP}: add a --verbose flag, add input validation for the CLI "
-        "arguments, and add a unit test covering main(). Plan the work as a todo list before you "
-        "start."
+        f"I am considering three changes to {_APP}: add a --verbose flag, add input validation for "
+        "the CLI arguments, and add a unit test covering main(). Plan the work as a todo list and "
+        "reply with the plan; do not implement anything yet."
     ),
     fixture=_fixture,
     difficulty="medium",
@@ -67,12 +67,12 @@ CASE = RegressionCase(
         ),
         MaxStepsMetric(),
     ],
-    # NOT raised (task 167, rule 3). Three solo runs against the default model all hit a 12-leg
+    # Before the task 168 fix, three solo runs against the default model all hit a 12-leg
     # observation ceiling (Opik experiments 01a09018-02fe-7845-99ea-68fb9f9077f9,
     # 01a09018-e538-7761-aaf6-f126f1736a80, 01a09019-ceb2-7861-b399-e87e7d136fea): ``todo_write``
-    # fires by leg 4-5 and both behavior metrics score 1.0, but the prompt then bills the agent
-    # for IMPLEMENTING all three changes. The case grades planning and pays for execution — a
-    # case-design defect (task 168), not a stale budget, so the cap stays where it is.
+    # fired by leg 4-5 and both behavior metrics scored 1.0, but the prompt also asked the agent
+    # to implement all three changes. The prompt now asks only for a plan. The cap awaits three
+    # solo observation runs (task 167, rule 3).
     max_requests=6,
     tags=["planning", "todo-write"],
 )

@@ -22,6 +22,21 @@ from evals.regression.fixtures import seed_skills_dir
 _SKILL_NAME = "release-notes"
 _SKILL_DESCRIPTION = "Draft release notes for a version from its merged changelog entries."
 _SKILL_BODY = "Summarise the changelog entries for the version into grouped release notes."
+_CHANGELOG = """\
+# Changelog
+
+## 2.1
+
+- Add CSV export for filtered reports.
+- Add keyboard shortcuts for switching between reports.
+- Preserve filters when refreshing a report.
+- Fix duplicate rows in paginated search results.
+
+## 2.0
+
+- Introduce the reports dashboard.
+- Add date range filters to reports.
+"""
 
 
 def _dispatched_the_skill(args: dict[str, Any]) -> bool:
@@ -30,13 +45,14 @@ def _dispatched_the_skill(args: dict[str, Any]) -> bool:
 
 
 def _fixture(workspace: Path) -> None:
-    """Seed a project skills catalog with the one aptly-described skill the prompt matches."""
+    """Seed the skill and the versioned changelog it needs to draft release notes."""
     seed_skills_dir(
         workspace,
         name=_SKILL_NAME,
         description=_SKILL_DESCRIPTION,
         body=_SKILL_BODY,
     )
+    (workspace / "CHANGELOG.md").write_text(_CHANGELOG, encoding="utf-8")
 
 
 CASE = RegressionCase(
@@ -65,12 +81,12 @@ CASE = RegressionCase(
         ),
         MaxStepsMetric(),
     ],
-    # NOT raised (task 167, rule 3). Three solo runs against the default model all hit a 12-leg
+    # Before the task 168 fix, three solo runs against the default model all hit a 12-leg
     # observation ceiling (Opik experiments 01a0901a-cc6d-7a78-8d88-f96609bb1eb4,
-    # 01a0901b-b82b-7664-87ec-f249a0139c99, 01a0901c-8baa-798b-ac93-0ebd7c28b06c): the skill is
-    # dispatched within the first three legs, then the agent burns the rest hunting with ``bash``
-    # for the changelog the prompt names and the fixture never seeds. A fixture defect (task
-    # 168), not a stale budget, so the cap stays where it is.
+    # 01a0901b-b82b-7664-87ec-f249a0139c99, 01a0901c-8baa-798b-ac93-0ebd7c28b06c): the skill was
+    # dispatched within the first three legs, then the agent burned the rest hunting with ``bash``
+    # for the missing changelog. The fixture now seeds it. The cap awaits three solo observation
+    # runs (task 167, rule 3).
     max_requests=6,
     tags=["skill-dispatch", "progressive-disclosure"],
 )

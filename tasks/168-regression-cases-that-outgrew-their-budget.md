@@ -228,3 +228,22 @@ clean, unit 3001 passed / 1 skipped (baseline 2998 / 1), `thresholds.py` untouch
 `evals/harness/test_suite.py` forwards `payload["output"]` to the assertion judge and never reads
 `capped`, so a capped run can still drag the suite pass rate. Queued as a follow-up.
 
+### [SWE] 2026-11-28 19:26 — AC1 + AC2, offline half: cases 08 and 10 no longer bill work they do not grade
+- `08-todo-planning`: the prompt now ends "Plan the work as a todo list and reply with the plan; do not
+  implement anything yet." (and opens "I am considering three changes" instead of "I need"). Graders and
+  `assertion` unchanged.
+- `10-skill-dispatch`: `_fixture` composes `seed_skills_dir` with a workspace-root `CHANGELOG.md`
+  carrying a `## 2.1` section (4 entries) and an older `## 2.0` section. Graders unchanged.
+- Tests in `tests/unit/evals/regression/test_cases_planning.py`: the prompt is pinned as plan-only; the
+  fixture is pinned to write the versioned changelog (removing the write fails it).
+- `max_requests` stays 6 on both and the comments above it now say the defect is fixed and the cap
+  awaits three solo observation runs. **AC1 and AC2 stay unticked**: the three solo runs and the
+  `max(observed) + 1` calibration are live runs still to do.
+
+Gates, outside the implementer's sandbox: `ruff format --check` clean, `ruff check` clean, unit 3003
+passed / 1 skipped, `thresholds.py` untouched.
+
+**Correction to the AC4 entry above.** It said the suite track's exposure was "queued as a follow-up".
+On reading `evals/harness/test_suite.py` it is not the AC4 defect: the suite has ONE grader per case
+(the assertion judge), so a capped run fails there once, not twice. Nothing is queued for it.
+
