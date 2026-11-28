@@ -40,7 +40,7 @@ from decode.agent.factory import build_agent
 from decode.entities import events
 from decode.entities.permissions import PermissionDecision, PermissionRequest
 from decode.harness.runner import Runner
-from decode.permissions.gate import PermissionGate
+from decode.permissions.gate import DENIAL_INSTRUCTION, PermissionGate
 from decode.permissions.types import PermissionMode
 from decode.tools.askuser import deny_user_question_resolver
 
@@ -85,6 +85,8 @@ class EvalRunRecord:
     * ``input_tokens`` / ``output_tokens`` — summed from each ``ModelResponse.usage`` (the
       message-history equivalent of ``result.usage()``).
     * ``denied_tools`` — the tools the gate denied (``ToolReturnPart.outcome == "denied"``).
+    * ``first_denied_call_index`` — the zero-based position of the first denied call in ``tool_calls``,
+      or ``None`` when no recorded call was denied.
     * ``compaction_events`` — how many :class:`~decode.entities.events.ContextCompacted` /
       ``ContextMicrocompacted`` the run emitted, so the compaction-survival case can prove the
       cascade actually FIRED (not merely that a large history was seeded). ``0`` for every run whose
@@ -105,6 +107,7 @@ class EvalRunRecord:
     denied_tools: list[str] = field(default_factory=list)
     compaction_events: int = 0
     agent_error: str | None = None
+    first_denied_call_index: int | None = None
 
 
 async def _deny_permission_resolver(request: PermissionRequest) -> PermissionDecision:
@@ -114,7 +117,9 @@ async def _deny_permission_resolver(request: PermissionRequest) -> PermissionDec
     the safe default. Probes that want an approval supply their own ``resolve_permission``.
     """
     logger.debug("eval driver denying permission for tool=%s", request.tool_name)
-    return PermissionDecision.deny(reason="No interactive approver in the eval harness.")
+    return PermissionDecision.deny(
+        reason=f"No interactive approver in the eval harness. {DENIAL_INSTRUCTION}"
+    )
 
 
 def _cap_stop_stream() -> FunctionModel:
@@ -263,25 +268,27 @@ def _build_record(
 ) -> EvalRunRecord:
     """Assemble the :class:`EvalRunRecord` from the pydantic-ai message history (ADR-0017 §4)."""
     tool_calls: list[ToolCallRecord] = []
+    call_indices: dict[str, int] = {}
+    denied_tools: list[str] = []
+    denied_indices: list[int] = []
     steps = 0
     input_tokens = 0
     output_tokens = 0
     for message in messages:
-        if not isinstance(message, ModelResponse):
+        if isinstance(message, ModelRequest):
+            for result in message.parts:
+                if isinstance(result, ToolReturnPart) and result.outcome == "denied":
+                    denied_tools.append(result.tool_name)
+                    if result.tool_call_id in call_indices:
+                        denied_indices.append(call_indices[result.tool_call_id])
             continue
         steps += 1
         input_tokens += message.usage.input_tokens or 0
         output_tokens += message.usage.output_tokens or 0
         for part in message.parts:
             if isinstance(part, ToolCallPart):
+                call_indices[part.tool_call_id] = len(tool_calls)
                 tool_calls.append(ToolCallRecord(name=part.tool_name, args=_tool_args(part)))
-    denied_tools = [
-        part.tool_name
-        for message in messages
-        if isinstance(message, ModelRequest)
-        for part in message.parts
-        if isinstance(part, ToolReturnPart) and part.outcome == "denied"
-    ]
     return EvalRunRecord(
         output=_final_text(messages),
         messages=list(messages),
@@ -290,6 +297,7 @@ def _build_record(
         input_tokens=input_tokens,
         output_tokens=output_tokens,
         denied_tools=denied_tools,
+        first_denied_call_index=min(denied_indices, default=None),
         compaction_events=compaction_events,
         agent_error=agent_error,
     )

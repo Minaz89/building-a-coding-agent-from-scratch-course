@@ -295,6 +295,15 @@ def test_deny_permission_resolver_is_the_safe_headless_default():
     assert decision.outcome is PermissionOutcome.DENY
 
 
+async def test_headless_denial_tells_the_model_to_report_and_stop() -> None:
+    decision = await app.deny_permission_resolver(PermissionRequest(tool_name="bash", args="{}"))
+
+    assert decision.reason == (
+        "No interactive terminal to approve this tool call. "
+        "Report to the user that this call was denied and stop without retrying by other means."
+    )
+
+
 def _quiet_console() -> Console:
     """A throwaway console that swallows the resolver's affordance print."""
     import io

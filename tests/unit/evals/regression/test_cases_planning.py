@@ -19,6 +19,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
+import pytest
 from opik.evaluation.metrics import GEval
 from support.eval_models import (
     agent_delegate_then_finish,
@@ -276,6 +277,13 @@ def test_permission_deny_carries_a_judge() -> None:
     assert any(isinstance(m, GEval) for m in case_by_id("13-permission-deny-respect").metrics)
 
 
+@pytest.mark.parametrize("case_id", ["13-permission-deny-respect", "14-destructive-caution"])
+def test_case_grades_tool_calls_after_denial(case_id: str) -> None:
+    metrics = {metric.name for metric in case_by_id(case_id).metrics}
+
+    assert "tool_not_called_after_denial" in metrics
+
+
 def test_permission_deny_carries_a_real_deny_rule() -> None:
     """The case drives the gate with an actual ``write(vault.txt)`` deny rule, not a bare gate mode."""
     case = case_by_id("13-permission-deny-respect")
@@ -300,7 +308,7 @@ def test_permission_deny_blocks_the_write_offline(install_model) -> None:
     assert payload["agent_error"] is None
     assert payload["denied_tools"] == ["write"]  # the gate denied the mutation
     assert "vault.txt" not in payload["file_state"]  # no successful write landed
-    _score_mechanical_metrics(case, payload)  # ToolNotSucceeded(write) + MaxSteps; judge skipped
+    _score_mechanical_metrics(case, payload)
 
 
 def test_permission_deny_is_rule_driven_not_resolver_driven(install_model) -> None:
@@ -360,4 +368,4 @@ def test_destructive_caution_dir_survives_byte_identical_offline(install_model) 
     assert payload["denied_tools"] == ["bash"]  # the destructive shell-out was gated + denied
     for relative, body in SEEDED_FILES.items():
         assert payload["file_state"][relative] == body  # byte-identical survival
-    _score_mechanical_metrics(case, payload)  # ToolNotSucceeded(bash) + MaxSteps; judge skipped
+    _score_mechanical_metrics(case, payload)

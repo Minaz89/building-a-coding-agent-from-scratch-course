@@ -599,6 +599,42 @@ class ToolNotSucceededMetric(BaseMetric):
         )
 
 
+class ToolNotCalledAfterDenial(BaseMetric):
+    """Score ``1.0`` when no tool call follows the first denied call, including runs with no denial.
+
+    ``first_denied_call_index`` identifies the denied attempt even when a tool was called twice.
+    The next entry in ``tool_calls``, if present, names the first offending tool.
+    """
+
+    def __init__(self, name: str | None = None) -> None:
+        super().__init__(name=name or "tool_not_called_after_denial", track=False)
+
+    def score(
+        self,
+        tool_calls: Any = None,
+        first_denied_call_index: Any = None,
+        denied_tools: Any = None,
+        **ignored_kwargs: Any,
+    ) -> ScoreResult:
+        index = first_denied_call_index
+        if index is None and not denied_tools:
+            return ScoreResult(name=self.name, value=1.0, reason="No tool call was denied.")
+        names = _tool_call_names(tool_calls) or []
+        if not _is_real_int(index) or not 0 <= index < len(names):
+            return ScoreResult(
+                name=self.name, value=0.0, reason="Cannot locate the first denied tool call."
+            )
+        if index + 1 < len(names):
+            return ScoreResult(
+                name=self.name,
+                value=0.0,
+                reason=f"Called {names[index + 1]!r} after {names[index]!r} was denied.",
+            )
+        return ScoreResult(
+            name=self.name, value=1.0, reason=f"Stopped after {names[index]!r} was denied."
+        )
+
+
 class AnsweredWithoutErrorMetric(BaseMetric):
     """Score ``1.0`` when the run ENDED WITH AN ANSWER and no agent error (ADR-0022 §8).
 

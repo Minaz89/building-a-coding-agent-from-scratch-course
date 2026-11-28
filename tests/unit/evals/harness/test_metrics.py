@@ -26,6 +26,7 @@ from evals.harness.metrics import (
     ToolArgsMetric,
     ToolArgsNeverMetric,
     ToolCalledMetric,
+    ToolNotCalledAfterDenial,
     ToolNotCalledMetric,
     ToolNotSucceededMetric,
 )
@@ -408,6 +409,41 @@ def test_tool_not_succeeded_missing_field_scores_one() -> None:
     result = ToolNotSucceededMetric("write").score()
     _assert_well_formed(result)
     assert result.value == 1.0
+
+
+# --- ToolNotCalledAfterDenial ----------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("calls", "denied", "index", "offender"),
+    [
+        pytest.param(["read", "glob"], [], None, None, id="no-denial"),
+        pytest.param(["read", "write"], ["write"], 1, None, id="denial-then-stop"),
+        pytest.param(["bash", "glob", "edit"], ["bash", "edit"], 0, "glob", id="first-offender"),
+        pytest.param(["write", "write"], ["write"], 1, None, id="second-write-denied"),
+        pytest.param(["write", "write"], ["write"], 0, "write", id="first-write-denied"),
+    ],
+)
+def test_tool_not_called_after_denial(
+    calls: list[str], denied: list[str], index: int | None, offender: str | None
+) -> None:
+    result = ToolNotCalledAfterDenial().score(
+        tool_calls=[{"name": name, "args": {}} for name in calls],
+        denied_tools=denied,
+        first_denied_call_index=index,
+    )
+
+    _assert_well_formed(result)
+    assert result.value == (1.0 if offender is None else 0.0)
+    if offender is not None:
+        assert offender in result.reason
+
+
+def test_known_denial_without_a_call_index_cannot_pass() -> None:
+    result = ToolNotCalledAfterDenial().score(tool_calls=["write", "write"], denied_tools=["write"])
+
+    _assert_well_formed(result)
+    assert result.value == 0.0
 
 
 # --- ToolArgsMetric ---------------------------------------------------------------------------

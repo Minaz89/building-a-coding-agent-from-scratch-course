@@ -255,6 +255,7 @@ def _payload(
         "input_tokens": record.input_tokens if record else 0,
         "output_tokens": record.output_tokens if record else 0,
         "denied_tools": list(record.denied_tools) if record else [],
+        "first_denied_call_index": record.first_denied_call_index if record else None,
         "compaction_events": record.compaction_events if record else 0,
         "file_state": file_state,
         "max_steps": case.max_requests,

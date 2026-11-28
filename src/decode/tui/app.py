@@ -48,7 +48,7 @@ from decode.harness.decisions import DecisionChannel
 from decode.harness.runner import Phase, Runner
 from decode.memory.extract import extract_on_exit
 from decode.permissions import rules
-from decode.permissions.gate import PermissionGate
+from decode.permissions.gate import DENIAL_INSTRUCTION, PermissionGate
 from decode.permissions.types import PermissionMode
 from decode.runtime.recording import wrap_for_recording
 from decode.services.lsp.service import shutdown_all as shutdown_lsp_servers
@@ -495,7 +495,9 @@ def is_always_answer(answer: str) -> bool:
 async def deny_permission_resolver(request: PermissionRequest) -> PermissionDecision:
     """The safe headless default: deny every tool call when no terminal can ask (ADR-0002 §3)."""
     logger.debug("headless permission resolver denying tool=%s", request.tool_name)
-    return PermissionDecision.deny(reason="No interactive terminal to approve this tool call.")
+    return PermissionDecision.deny(
+        reason=f"No interactive terminal to approve this tool call. {DENIAL_INSTRUCTION}"
+    )
 
 
 def _make_permission_resolver(

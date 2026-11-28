@@ -17,6 +17,10 @@ from decode.permissions.types import PermissionMode, ToolKind
 
 logger = logging.getLogger(__name__)
 
+DENIAL_INSTRUCTION: str = (
+    "Report to the user that this call was denied and stop without retrying by other means."
+)
+
 # The reason returned when a mutating tool is denied in plan mode — it tells the model to present
 # its plan and call ``exit_plan_mode`` rather than try to act.
 _PLAN_DENY_REASON = "Plan mode is read-only — present your plan and call exit_plan_mode."
@@ -111,4 +115,4 @@ class PermissionGate:
 def _deny_reason(rule: Rule) -> str:
     """The human-/model-facing reason for a deny-rule hit, citing the matched rule."""
     cited = rule.tool_name if rule.pattern is None else f"{rule.tool_name}({rule.pattern})"
-    return f"Denied by permission rule {cited}."
+    return f"Denied by permission rule {cited}. {DENIAL_INSTRUCTION}"

@@ -160,6 +160,18 @@ def test_deny_rule_beats_bypass_mode(gate):
     assert "rm *" in decision.reason  # the reason cites the rule
 
 
+def test_deny_rule_tells_the_model_to_report_and_stop(gate: PermissionGate) -> None:
+    gate.set_user_rules(_rule_set(deny=["write(vault.txt)"]))
+    request = PermissionRequest(
+        tool_name="write", args="", kind=ToolKind.FILE_EDIT, subject="vault.txt"
+    )
+
+    assert gate.check(request).reason == (
+        "Denied by permission rule write(vault.txt). "
+        "Report to the user that this call was denied and stop without retrying by other means."
+    )
+
+
 def test_allow_rule_beats_the_mode_ask(gate):
     # An allow rule turns an otherwise-ASK bash command into ALLOW under default mode.
     gate.set_user_rules(_rule_set(allow=["bash(npm run test:*)"]))
