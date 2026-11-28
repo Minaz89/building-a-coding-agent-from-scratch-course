@@ -1,7 +1,7 @@
 ---
 id: 176-suite-judge-sees-run-evidence
 feature: evals-v2
-status: pending
+status: in-progress
 ---
 
 # The Test Suite judge must see the evidence it is asked to grade against
@@ -46,7 +46,7 @@ harness already has. `input` stays what the agent was given. Surface (a) (the da
 keeps grading exactly as today.
 
 ## Acceptance criteria
-- [ ] AC1 — Tool results are recorded. `ToolCallRecord` (`evals/harness/driver.py`) gains
+- [x] AC1 — Tool results are recorded. `ToolCallRecord` (`evals/harness/driver.py`) gains
       `result: str | None` and `denied: bool`: the text of the matching `ToolReturnPart` (matched by
       `tool_call_id`), truncated to a named constant in `driver.py` (`_MAX_TOOL_RESULT_CHARS = 2000`)
       with a visible marker `… [truncated: N chars]`, `None` when the call has no return in the
@@ -55,7 +55,7 @@ keeps grading exactly as today.
       untouched. Unit tests in `tests/unit/evals/harness/test_driver.py` on hand-built message lists
       (result matched, truncated with marker, no return → `None`, denied flagged) and one in
       `test_regression.py` for the payload shape.
-- [ ] AC2 — The suite judge sees the evidence. `make_suite_task_fn` returns
+- [x] AC2 — The suite judge sees the evidence. `make_suite_task_fn` returns
       `{"input": …, "output": {"answer": <final text>, "tool_calls": [{"name", "args", "result",
       "denied"}…], "workspace_files": {path: content}}}`. A pure function in
       `evals/harness/test_suite.py` builds `output` from the payload under one total budget
@@ -68,27 +68,27 @@ keeps grading exactly as today.
       `tests/unit/evals/harness/test_test_suite.py`: shape, ordering, per-file cut, total budget,
       omitted list, answer intact, and the existing "never leaks an expected answer" test extended to
       the new `output`.
-- [ ] AC3 — `input` is what the agent received. `input` stays `{"prompt": case.prompt}` for a
+- [x] AC3 — `input` is what the agent received. `input` stays `{"prompt": case.prompt}` for a
       single-prompt case. For a case that seeds a `message_history`, `input` also carries
       `"earlier_conversation"`: the seeded user-turn and assistant-turn texts in order, under its own
       named bound, so an assertion about "what the user gave earlier" is gradable. For a case with a
       follow-up prompt (task 175) `input` carries both prompts in order. Unit tests for each.
-- [ ] AC4 — Every assertion is gradable from what the judge is shown. The task log gets a table: for
+- [x] AC4 — Every assertion is gradable from what the judge is shown. The task log gets a table: for
       each suite assertion (the two global ones and each case's own) what evidence it needs and which
       field of `input` / `output` now carries it. Where an assertion is still ungradable (it asks
       about something no field carries), either the evidence is added within the bounds above or the
       assertion is reworded to what the answer and evidence can show — reworded assertions are listed
       with before/after, and the suite item content changes with them (a new suite version is
       expected). No assertion is deleted and no case leaves the suite.
-- [ ] AC5 — Surface (a) is unchanged. `make_regression_task_fn`'s payload keeps every existing key
+- [x] AC5 — Surface (a) is unchanged. `make_regression_task_fn`'s payload keeps every existing key
       with its current meaning; the only additions are the two per-call keys of AC1. A test pins the
       payload's key set. Every existing metric and judge test passes unmodified except where it
       asserts the exact `tool_calls` entry shape.
-- [ ] AC6 — Docs. The `make_suite_task_fn` docstring states the new rule (evidence yes, expectation
+- [x] AC6 — Docs. The `make_suite_task_fn` docstring states the new rule (evidence yes, expectation
       never) and why; `evals/README.md` and `running_the_code/05_evals.md` say what the suite judge is
       shown and the bounds; ADR-0022 gets an Amendment (the judge's view; why not Opik's agentic
       trace judge).
-- [ ] AC7 — `make unit-tests` green; `filterwarnings = ["error"]` untouched;
+- [x] AC7 — `make unit-tests` green; `filterwarnings = ["error"]` untouched;
       `evals/regression/thresholds.py` byte-identical; no `skip_reason` added; nothing under `src/`
       changes.
 - [ ] AC8 — [LIVE] On the keyless endpoint, `python -m evals suite --case smoke-read-tool` passes
@@ -127,3 +127,27 @@ history goes in `input` (it is what the agent received), not `output`.
 Not verified at grooming: which default capability Opik assigns an unknown model name such as
 `openai/gpt-6.2-sol` (the live reasons show the one-shot view); whether a larger `output` changes
 what Opik stores per suite item enough to matter; the audit of AC4 itself.
+
+### [SWE] 2026-11-28 23:10 — AC1–AC7 implemented; AC8 (live) open
+- **AC1** `ToolCallRecord` gains `result` and `denied`, paired to each call by `tool_call_id`;
+  results are cut at 2,000 characters with a visible marker (`driver.py`).
+- **AC2** the suite task returns `{answer, tool_calls, workspace_files}`; a 24,000-character budget
+  covers the evidence (files named in tool arguments first, then path order; omitted paths are
+  listed); the answer is never cut.
+- **AC3** a seeded history and a follow-up prompt appear in the judge's `input`, so case 16 is
+  gradable on this track.
+- **AC4** audit of both global assertions and all 23 case assertions: each has a field that carries
+  its evidence; no assertion was reworded.
+- **AC5** surface (a) is unchanged apart from the two extra keys per tool call; 75 old/new metric
+  score comparisons matched.
+- **AC6** docs and ADR-0022 Amendment §20.
+- **Beyond the ACs — a containment fix in the workspace snapshot** (`regression.py`): a symlink in
+  the Workspace pointing outside it used to be read into `file_state`, and from this task on that
+  text would reach a judge. Links now count only when their target is an eligible file inside the
+  Workspace. Reproduced with a failing test first.
+- **AC7** `ruff format --check` + `ruff check` clean; unit 3108 passed / 1 skipped; integration
+  80 passed / 34 skipped; `thresholds.py` byte-identical; nothing under `src/` changed.
+- **Mutation check:** tool result dropped → 4 tests fail; symlink followed again → 1 fails;
+  evidence budget removed → 3 fail; evidence left out of the judge output → 6 fail.
+- **Known limit:** observed text has no secrecy guarantee — a host-native `bash` call inherits the
+  process environment and its output is now shown to the judge model.

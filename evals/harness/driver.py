@@ -19,7 +19,7 @@ import asyncio
 import logging
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -27,12 +27,14 @@ from pydantic_ai.messages import (
     ModelMessage,
     ModelRequest,
     ModelResponse,
+    RetryPromptPart,
     TextPart,
     ToolCallPart,
     ToolReturnPart,
 )
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 from pydantic_ai.models.wrapper import WrapperModel
+from pydantic_core import PydanticSerializationError
 
 from decode.agent.deps import AgentDeps
 from decode.agent.factory import build_agent
@@ -57,6 +59,9 @@ logger = logging.getLogger(__name__)
 # agent loop ends on a plain-text output (a graceful stop) instead of running forever.
 CAP_STOP_TEXT = "Eval run stopped: reached the max model-request cap."
 
+# Keep tool replies small enough to store in the regression payload and show to the suite judge.
+_MAX_TOOL_RESULT_CHARS = 2000
+
 
 PermissionResolver = Callable[[PermissionRequest], Awaitable[PermissionDecision]]
 UserQuestionResolver = Callable[[str], Awaitable[str]]
@@ -64,14 +69,18 @@ UserQuestionResolver = Callable[[str], Awaitable[str]]
 
 @dataclass(frozen=True, slots=True)
 class ToolCallRecord:
-    """One tool call the agent made: the tool name and its arguments (ADR-0017 §4).
+    """One tool call the agent made and the reply it received (ADR-0017 §4).
 
     ``args`` is the decoded argument mapping when the ``ToolCallPart`` carries structured args, else
     the raw JSON string the model streamed — extracted from the message history, never a trace.
+    ``result`` is the bounded text of its return or retry prompt, or ``None`` for an unanswered call.
+    Only a return with a denied outcome sets ``denied``.
     """
 
     name: str
     args: dict[str, Any] | str
+    result: str | None = None
+    denied: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -80,7 +89,7 @@ class EvalRunRecord:
 
     * ``output`` — the agent's final assistant text.
     * ``messages`` — the whole pydantic-ai conversation (prior history + this run).
-    * ``tool_calls`` — every ``ToolCallPart``, in order, as name + args.
+    * ``tool_calls`` — every ``ToolCallPart``, in order, with its arguments, result and denial flag.
     * ``steps`` — one per ``ModelResponse`` in the retained history, including seeded responses.
     * ``request_count`` — requests received by the agent's model wrapper during this run,
       including a request answered with cap-stop text. The summarizer uses the base model.
@@ -296,6 +305,20 @@ def run_agent_once_sync(prompt: str, **kwargs: Any) -> EvalRunRecord:
     return asyncio.run(run_agent_once(prompt, **kwargs))
 
 
+def truncate_evidence(text: str, limit: int) -> str:
+    """Keep a prefix and count the omitted characters. The smallest preview is the full marker
+    or the original text if shorter, so a cut can always be distinguished from an empty result.
+    """
+    if len(text) <= limit:
+        return text
+    # Reserve space even for the largest possible omission count, so the marker fits in the bound.
+    marker = f"… [truncated: {len(text)} chars]"
+    if len(text) <= len(marker):
+        return text
+    keep = max(0, limit - len(marker))
+    return f"{text[:keep]}… [truncated: {len(text) - keep} chars]"
+
+
 def _build_record(
     messages: list[ModelMessage],
     *,
@@ -317,10 +340,18 @@ def _build_record(
     for message in messages:
         if isinstance(message, ModelRequest):
             for result in message.parts:
-                if isinstance(result, ToolReturnPart) and result.outcome == "denied":
+                if not isinstance(result, ToolReturnPart | RetryPromptPart):
+                    continue
+                index = call_indices.get(result.tool_call_id)
+                denied = isinstance(result, ToolReturnPart) and result.outcome == "denied"
+                if denied:
                     denied_tools.append(result.tool_name)
-                    if result.tool_call_id in call_indices:
-                        denied_indices.append(call_indices[result.tool_call_id])
+                    if index is not None:
+                        denied_indices.append(index)
+                if index is not None:
+                    tool_calls[index] = replace(
+                        tool_calls[index], result=_tool_result_text(result), denied=denied
+                    )
             continue
         steps += 1
         input_tokens += message.usage.input_tokens or 0
@@ -356,6 +387,19 @@ def _tool_args(part: ToolCallPart) -> dict[str, Any] | str:
     """The decoded argument mapping for a ``ToolCallPart``, or its raw JSON string if not a mapping."""
     args = part.args_as_dict()
     return args if isinstance(args, dict) else part.args_as_json_str()
+
+
+def _tool_result_text(part: ToolReturnPart | RetryPromptPart) -> str:
+    """Keep model-facing text only. An unserializable reply must not cost the run its record."""
+    try:
+        text = (
+            part.model_response_str(wrap_if_error=False)
+            if isinstance(part, ToolReturnPart)
+            else part.model_response()
+        )
+    except PydanticSerializationError:
+        return "[tool result could not be serialized]"
+    return truncate_evidence(text, _MAX_TOOL_RESULT_CHARS)
 
 
 def _final_text(messages: list[ModelMessage]) -> str:

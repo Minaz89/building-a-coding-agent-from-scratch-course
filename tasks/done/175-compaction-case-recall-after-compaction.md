@@ -1,7 +1,7 @@
 ---
 id: 175-compaction-case-recall-after-compaction
 feature: fix-compaction
-status: in-progress
+status: done
 ---
 
 # Case 16 must ask its question AFTER compaction — and `capped` must count real requests
@@ -64,7 +64,7 @@ Case 16 (`compaction_survival`) ran live twice on 2026-11-28 (Opik experiments
       `capped` false; a run that really exceeds the cap → true (existing capped tests still pass).
 - [x] AC6 — `make unit-tests` green; `filterwarnings = ["error"]` untouched;
       `evals/regression/thresholds.py` byte-identical; no `skip_reason` added; no change under `src/`.
-- [ ] AC7 — [LIVE] `python -m evals regression --case 16-compaction-survival` on the usage-less
+- [x] AC7 — [LIVE] `python -m evals regression --case 16-compaction-survival` on the usage-less
       endpoint records `compaction_fired = 1.0`, the recall metric `= 1.0`, `capped = False`, three
       runs; `max_requests` re-observed; experiment ids in the log. This also closes task 172 AC7.
 
@@ -111,3 +111,11 @@ a credential is behaviour we want.
 - **Mutation check:** `capped` from `steps` again → 1 test fails; metric on the total count → 3
   fail; before-count pinned to 0 → 3 fail.
 - **Note:** on the Test Suite track the judge still sees the warm-up prompt as the input (task 176).
+
+### [SWE] 2026-11-28 23:10 — AC7 live check passed; done
+Tree `046a590`, local Opik, usage-less endpoint, agent `gpt-6-luna`. Three runs of
+`python -m evals regression --case 16-compaction-survival`: experiments
+`01a223ae-2abd-7f51-9c19-d3b3f9f46076`, `01a223ae-97e6-77ca-b0f8-671a34a4db08`,
+`01a223af-0787-7129-8a64-16a9603768aa`. Each: `compaction_fired` 1.0 (one event, before the recall
+prompt), `output_contains_release_codename` 1.0 (answer `heliotrope-4471`), `capped` False, 5 steps
+in the retained history. Two agent requests per run, so `max_requests=3` stands (max observed + 1).

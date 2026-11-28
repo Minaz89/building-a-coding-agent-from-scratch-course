@@ -18,7 +18,15 @@ from typing import TYPE_CHECKING
 import pytest
 from opik.evaluation.metrics import GEval
 from opik.evaluation.metrics.score_result import ScoreResult
-from pydantic_ai.messages import ModelRequest, ModelResponse, TextPart, UserPromptPart
+from pydantic_ai.messages import (
+    ModelRequest,
+    ModelResponse,
+    TextPart,
+    ToolCallPart,
+    ToolReturnPart,
+    UserPromptPart,
+)
+from pydantic_ai.usage import RequestUsage
 from support.eval_models import crashing_model, echo_line, read_then_finish, write_then_finish
 
 from decode.config.settings import settings
@@ -34,6 +42,7 @@ from evals.harness.regression import (
     RegressionSelectionError,
     _payload,
     _scoring_metrics,
+    _snapshot,
     experiment_config,
     make_regression_task_fn,
     mean_per_metric,
@@ -46,6 +55,9 @@ from evals.regression.cases import diff_minimality
 from evals.regression.fixtures import near_limit_history
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
+    from pydantic_ai.models.function import FunctionModel
     from pytest_mock import MockerFixture
 
 _NOTES = "notes.txt"
@@ -54,6 +66,24 @@ _NOTES_BODY = "The launch code is 4127."
 
 def _seed_notes(workspace: Path) -> None:
     (workspace / _NOTES).write_text(_NOTES_BODY, encoding="utf-8")
+
+
+def test_snapshot_stays_inside_workspace(tmp_path: Path) -> None:
+    workspace = tmp_path / "fixture"
+    workspace.mkdir()
+    _seed_notes(workspace)
+    (workspace / "alias").symlink_to(_NOTES)
+    (workspace / "loop").symlink_to("loop")
+    (tmp_path / ".env").write_text("outside sentinel", encoding="utf-8")
+    (workspace / "external").symlink_to(tmp_path / ".env")
+    (workspace / ".git").mkdir()
+    (workspace / ".git" / "config").write_text("git sentinel", encoding="utf-8")
+    (workspace / "git-alias").symlink_to(".git/config")
+
+    assert _snapshot(workspace) == {_NOTES: _NOTES_BODY, "alias": _NOTES_BODY}
+    disk_files = workspace.rename(tmp_path / "elsewhere")
+    workspace.symlink_to(disk_files, target_is_directory=True)
+    assert _snapshot(workspace) == {}
 
 
 def _read_case(**overrides: object) -> RegressionCase:
@@ -130,7 +160,50 @@ def test_payload_counts_compactions_before_the_final_prompt_separately() -> None
     assert payload["compaction_events_before_final_prompt"] == 1
 
 
-def test_task_fn_runs_a_case_and_returns_the_metric_payload(install_model):
+def test_payload_keeps_every_regression_field_and_adds_tool_result_and_denied() -> None:
+    record = _build_record(
+        [
+            ModelResponse(parts=[ToolCallPart("read", {"path": _NOTES}, tool_call_id="call")]),
+            ModelRequest(
+                parts=[ToolReturnPart("read", "stop", tool_call_id="call", outcome="denied")]
+            ),
+            ModelResponse(
+                parts=[TextPart("Stopped.")], usage=RequestUsage(input_tokens=7, output_tokens=2)
+            ),
+        ],
+        request_count=2,
+    )
+    case = _read_case()
+    payload = _payload(
+        record, case=case, file_state={_NOTES: _NOTES_BODY}, agent_error=None, infra_error=None
+    )
+
+    assert payload == {
+        "output": "Stopped.",
+        "tool_calls": [
+            {"name": "read", "args": {"path": _NOTES}, "result": "stop", "denied": True}
+        ],
+        "steps": 2,
+        "input_tokens": 7,
+        "output_tokens": 2,
+        "usage_reported": True,
+        "denied_tools": ["read"],
+        "first_denied_call_index": 0,
+        "compaction_events": 0,
+        "compaction_events_before_final_prompt": 0,
+        "file_state": {_NOTES: _NOTES_BODY},
+        "max_steps": 6,
+        "capped": False,
+        "agent_error": None,
+        "infra_error": None,
+    }
+    old_payload = {**payload, "tool_calls": [{"name": "read", "args": {"path": _NOTES}}]}
+    assert case.metrics[0].score(**payload) == case.metrics[0].score(**old_payload)
+
+
+def test_task_fn_runs_a_case_and_returns_the_metric_payload(
+    install_model: Callable[[FunctionModel], None],
+) -> None:
     """The happy path: one read + a final line → the flat payload the metrics read, scoring 1.0."""
     install_model(read_then_finish(_NOTES, "It says the launch code is 4127."))
     case = _read_case()
@@ -139,7 +212,9 @@ def test_task_fn_runs_a_case_and_returns_the_metric_payload(install_model):
     payload = task_fn({"case_id": case.id})
 
     assert payload["output"] == "It says the launch code is 4127."
-    assert payload["tool_calls"] == [{"name": "read", "args": {"path": _NOTES}}]
+    assert payload["tool_calls"] == [
+        {"name": "read", "args": {"path": _NOTES}, "result": f"1\t{_NOTES_BODY}", "denied": False}
+    ]
     assert payload["steps"] == 2
     assert payload["max_steps"] == 6
     assert payload["file_state"] == {_NOTES: _NOTES_BODY}  # the fixture was built

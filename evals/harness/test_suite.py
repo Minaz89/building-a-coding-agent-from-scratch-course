@@ -23,16 +23,21 @@ Opik's native suite versions (``v1``, ``v2``…) keep every earlier item set rea
 
 from __future__ import annotations
 
+import json
 import logging
 import os
+import shlex
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager, nullcontext
-from dataclasses import dataclass
+from contextlib import contextmanager, nullcontext, suppress
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any
 
+from pydantic_ai.messages import ModelMessage, TextContent, TextPart, UserPromptPart
+
 from decode.config.settings import settings
+from evals.harness.driver import truncate_evidence
 from evals.harness.judges import MODAL_PROXY_PLACEHOLDER_API_KEY, judge_model, judge_provider
 from evals.harness.regression import make_regression_task_fn
 from evals.regression.loader import load_cases, runnable_cases, select_cases
@@ -95,23 +100,193 @@ class SuiteRun:
     report_path: Path
 
 
+# The answer is always shown in full. Tool evidence and Workspace excerpts share one allowance;
+# the path-only inventory still tells the judge which files existed after that allowance ran out.
+_MAX_JUDGE_EVIDENCE_CHARS = 24_000
+_MAX_JUDGE_FILE_CHARS = 4_000
+_MAX_EARLIER_CONVERSATION_CHARS = 4_000
+
+
+def _argument_texts(value: Any) -> Iterator[str]:
+    """String values can name a file directly, inside a command, or in a nested argument."""
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, dict):
+        for child in value.values():
+            yield from _argument_texts(child)
+    elif isinstance(value, list):
+        for child in value:
+            yield from _argument_texts(child)
+
+
+def _named_files(calls: list[dict[str, Any]], files: dict[str, str]) -> set[str]:
+    """Recognize literal paths and command arguments, including quoted names and absolute paths."""
+    named: set[str] = set()
+    for call in calls:
+        for text in _argument_texts(call["args"]):
+            # Keep the whole value for file tools whose path contains spaces.
+            tokens = [text]
+            if any(char in text for char in " \t\n;|&<>"):
+                words = shlex.shlex(text, posix=True, punctuation_chars=True)
+                words.whitespace_split = True
+                # An argument such as an edit body need not be valid shell syntax.
+                with suppress(ValueError):
+                    tokens.extend(words)
+            for token in tokens:
+                path = PurePosixPath(token)
+                if path.as_posix() in files:
+                    named.add(path.as_posix())
+                elif path.is_absolute():
+                    # The snapshot is relative to a temporary root. Prefer the longest matching
+                    # suffix so /tmp/.../src/main.py doesn't prioritize a different root main.py.
+                    for start in range(1, len(path.parts)):
+                        relative = "/".join(path.parts[start:])
+                        if relative in files:
+                            named.add(relative)
+                            break
+    return named
+
+
+def _largest_fitting(upper: int, fits: Callable[[int], bool], *, minimum: int = 0) -> int | None:
+    """Find a fitting prefix by bisection; checking its JSON accounts for escaping and indentation."""
+    if fits(upper):
+        return upper
+    if not fits(minimum):
+        return None
+    low, high = minimum, upper
+    while low + 1 < high:
+        mid = (low + high) // 2
+        if fits(mid):
+            low = mid
+        else:
+            high = mid
+    return low
+
+
+def _suite_output(payload: dict[str, Any]) -> dict[str, Any]:
+    """Build the judge's answer and bounded evidence using only observations in the payload."""
+    calls = [
+        {key: call[key] for key in ("name", "args", "result", "denied")}
+        for call in payload["tool_calls"]
+    ]
+    file_state = payload["file_state"]
+    named = _named_files(calls, file_state)
+    files: dict[str, str] = {}
+
+    def fits(rows: list[dict[str, Any]], snapshot: dict[str, str]) -> bool:
+        # Measure the evidence exactly as Opik renders it, including JSON quoting and field names.
+        return (
+            len(json.dumps({"tool_calls": rows, "workspace_files": snapshot}, indent=2))
+            <= _MAX_JUDGE_EVIDENCE_CHARS
+        )
+
+    if not fits(calls, files):
+        # Short fields usually identify the action. Keep them whole and reduce the longest fields
+        # first, retaining the order and denial status even when a batch has large arguments/results.
+        def abbreviate_calls(limit: int) -> list[dict[str, Any]]:
+            abbreviated = []
+            for call in calls:
+                row = dict(call)
+                for key in ("name", "args", "result"):
+                    value = row[key]
+                    if value is None:
+                        continue
+                    text = (
+                        value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
+                    )
+                    cut = truncate_evidence(text, limit)
+                    if cut != text:
+                        row[key] = cut
+                abbreviated.append(row)
+            return abbreviated
+
+        limit = _largest_fitting(
+            _MAX_JUDGE_EVIDENCE_CHARS, lambda n: fits(abbreviate_calls(n), files)
+        )
+        if limit is None:
+            # Even the call headers and markers can exceed the budget (parallel calls in one
+            # response). One explicit omission marker accounts for the tail of the list.
+            smallest = abbreviate_calls(0)
+
+            def prefix(count: int) -> list[dict[str, Any]]:
+                last = dict(smallest[count - 1])
+                last["name"] += f" … [truncated: {len(calls) - count} subsequent tool calls]"
+                return [*smallest[: count - 1], last]
+
+            # One minimal call always fits. Annotate the last real call instead of inventing one.
+            count = _largest_fitting(len(calls) - 1, lambda n: fits(prefix(n), files), minimum=1)
+            calls = prefix(count or 1)
+        else:
+            calls = abbreviate_calls(limit)
+
+    def file_excerpt(path: str, content: str) -> str | None:
+        limit = _largest_fitting(
+            min(len(content), _MAX_JUDGE_FILE_CHARS),
+            lambda n: fits(calls, {**files, path: truncate_evidence(content, n)}),
+        )
+        return None if limit is None else truncate_evidence(content, limit)
+
+    output = {"answer": payload["output"], "tool_calls": calls, "workspace_files": files}
+    paths = sorted(file_state, key=lambda path: (path not in named, path))
+    for i, path in enumerate(paths):
+        excerpt = file_excerpt(path, file_state[path])
+        if excerpt is None:
+            output["workspace_files_omitted"] = paths[i:]
+            break
+        files[path] = excerpt
+    return output
+
+
+def _earlier_conversation(messages: list[ModelMessage]) -> str:
+    """The seeded user and assistant text in order, oldest first to retain the early recall fact."""
+    turns: list[str] = []
+    for message in messages:
+        for part in message.parts:
+            if isinstance(part, UserPromptPart):
+                content = [part.content] if isinstance(part.content, str) else part.content
+                texts = [
+                    item.content if isinstance(item, TextContent) else item
+                    for item in content
+                    if isinstance(item, str | TextContent)
+                ]
+                if texts:
+                    turns.append("User: " + "\n".join(texts))
+            elif isinstance(part, TextPart):
+                turns.append("Assistant: " + part.content)
+    return truncate_evidence("\n".join(turns), _MAX_EARLIER_CONVERSATION_CHARS)
+
+
 def make_suite_task_fn(
     cases_by_id: dict[str, RegressionCase],
 ) -> Callable[[dict[str, Any]], dict[str, Any]]:
-    """Adapt the regression task fn to the Test Suite ``{"input", "output"}`` contract (ADR-0017 §6).
+    """Adapt the regression task fn to the Test Suite ``{"input", "output"}`` contract (ADR-0022 §20).
 
-    Reuses :func:`evals.harness.regression.make_regression_task_fn` — the SAME run-and-grade path
-    surface (a) uses — then reshapes its flat payload: ``input`` is JUST the prompt the agent received
-    (never the expected answer — the docs warn a leaked expectation lets the judge cheat), and
-    ``output`` is the agent's final answer text the NL judge grades. Nothing else from the graded
-    payload (``file_state``, the error channels) crosses into the judge's view.
+    Reuse :func:`evals.harness.regression.make_regression_task_fn` so the suite judges the same run
+    as surface (a). The judge needs observed tool results and Workspace files to check the answer
+    against its sources. Input carries the prompts and seeded turns the agent received. Keep the
+    expectation and grader metadata out of both: leaking them would let the judge grade by the
+    expected answer. Opik supplies the assertions separately.
     """
-    regression_task_fn = make_regression_task_fn(cases_by_id)
 
     def suite_task(item: dict[str, Any]) -> dict[str, Any]:
         case = cases_by_id[item["case_id"]]
-        payload = regression_task_fn({"case_id": case.id})
-        return {"input": {"prompt": case.prompt}, "output": payload["output"]}
+        judge_input: dict[str, str] = {}
+        build_seed = case.message_history
+        if build_seed is not None:
+            # Capture the very seed the runner consumes, after fixture setup. Rebuilding a history
+            # for the judge could produce different input or repeat a failed setup.
+            def capture_seed() -> list[ModelMessage]:
+                messages = build_seed()
+                judge_input["earlier_conversation"] = _earlier_conversation(messages)
+                return messages
+
+            case = replace(case, message_history=capture_seed)
+        regression_task = make_regression_task_fn({case.id: case})
+        payload = regression_task({"case_id": case.id})
+        judge_input["prompt"] = case.prompt
+        if case.followup_prompt is not None:
+            judge_input["followup_prompt"] = case.followup_prompt
+        return {"input": judge_input, "output": _suite_output(payload)}
 
     return suite_task
 

@@ -4,20 +4,31 @@ No infra, no keys: ``opik.run_tests`` and the client's ``get_or_create_test_suit
 tests cover the case selection (``--case`` / ``--difficulty``, skip-guarded cases excluded), the
 content-versioned suite name a run registers (the same one ``sync --regression`` resolves), the
 ``{"input", "output"}`` adapter (and that it never
-leaks an expected answer into ``input``), the serial run wiring, and the pass-rate gate.
+leaks an expected answer into the judge's input or output), the serial run wiring, and the pass-rate gate.
 """
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 from pathlib import Path
 
 import pytest
 from pydantic import SecretStr
+from pydantic_ai.messages import (
+    ModelRequest,
+    ModelResponse,
+    SystemPromptPart,
+    TextContent,
+    TextPart,
+    ToolReturnPart,
+    UserPromptPart,
+)
 from pytest_mock import MockerFixture
 
 from decode.config.settings import settings
+from evals.harness import test_suite
 from evals.harness.datasets import REGRESSION_SUITE_NAME
 from evals.harness.test_suite import (
     SUITE_PASS_BAR,
@@ -61,42 +72,234 @@ def _case(case_id: str, prompt: str = "do the thing", **overrides: object) -> Re
 # --- the {"input", "output"} adapter ----------------------------------------------------------------
 
 
-def test_suite_task_fn_shapes_input_and_output_from_the_regression_payload(mocker):
+def test_suite_task_fn_shapes_input_and_output_from_the_regression_payload(
+    mocker: MockerFixture,
+) -> None:
     """The adapter reuses the regression task fn and returns the ``{input, output}`` Test Suite contract."""
-    case = _case("17-grounded-answer", prompt="what is the Quibbler responsible for?")
-    fake_regression = mocker.Mock(return_value={"output": "The Quibbler deduplicates webhooks."})
-    mocker.patch("evals.harness.test_suite.make_regression_task_fn", return_value=fake_regression)
-
-    task = make_suite_task_fn({case.id: case})
-    result = task({"case_id": case.id})
-
-    fake_regression.assert_called_once_with({"case_id": case.id})
-    assert result["output"] == "The Quibbler deduplicates webhooks."
-    assert result["input"] == {"prompt": case.prompt}
-
-
-def test_suite_task_fn_input_never_leaks_an_expected_answer(mocker):
-    """Even if the regression payload carries file_state / errors, ``input`` stays the prompt alone (§6).
-
-    The docs warn a leaked expectation in ``input`` lets the NL judge cheat, so the adapter must forward
-    ONLY the prompt the agent actually received — never the graded payload's internals.
-    """
-    case = _case("18-no-hallucinated-files", prompt="what does does_not_exist.py do?")
+    case = _case("smoke-read-tool", prompt="What does notes.txt say?")
+    call = {"name": "read", "args": {"path": "notes.txt"}, "result": "1\tHello", "denied": False}
     fake_regression = mocker.Mock(
         return_value={
-            "output": "That file does not exist in the project.",
-            "file_state": {"README.md": "# Sample"},
-            "agent_error": None,
+            "output": "It says Hello.",
+            "tool_calls": [call],
+            "file_state": {"notes.txt": "Hello"},
         }
     )
     mocker.patch("evals.harness.test_suite.make_regression_task_fn", return_value=fake_regression)
 
-    task = make_suite_task_fn({case.id: case})
-    result = task({"case_id": case.id})
+    result = make_suite_task_fn({case.id: case})({"case_id": case.id})
 
-    assert result["input"] == {"prompt": case.prompt}
-    assert "file_state" not in result["input"]
-    assert set(result.keys()) == {"input", "output"}
+    fake_regression.assert_called_once_with({"case_id": case.id})
+    assert result == {
+        "input": {"prompt": case.prompt},
+        "output": {
+            "answer": "It says Hello.",
+            "tool_calls": [call],
+            "workspace_files": {"notes.txt": "Hello"},
+        },
+    }
+
+
+def test_suite_task_fn_input_never_leaks_an_expected_answer(mocker: MockerFixture) -> None:
+    """Opik supplies assertions separately. Neither side of the example may reveal how it was graded."""
+    case = _case("18-no-hallucinated-files", prompt="what does does_not_exist.py do?")
+    private = {
+        "assertion": case.assertion,
+        "symptom": case.symptom,
+        "description": case.description,
+        "metrics": ["GOLD"],
+        "agent_error": "private error",
+        "infra_error": "private infra",
+        "input_tokens": 123,
+        "output_tokens": 456,
+    }
+    call = {"name": "read", "args": {"path": "does_not_exist.py"}, "result": None, "denied": False}
+    payload = {
+        **private,
+        "output": "No such file.",
+        "tool_calls": [{**call, **private}],
+        "file_state": {"README.md": "# Sample"},
+    }
+    mocker.patch(
+        "evals.harness.test_suite.make_regression_task_fn", return_value=lambda _item: payload
+    )
+
+    result = make_suite_task_fn({case.id: case})({"case_id": case.id, **private})
+
+    assert result == {
+        "input": {"prompt": case.prompt},
+        "output": {
+            "answer": "No such file.",
+            "tool_calls": [call],
+            "workspace_files": {"README.md": "# Sample"},
+        },
+    }
+
+
+def test_suite_evidence_prioritizes_named_files_and_marks_per_file_cuts() -> None:
+    limit = test_suite._MAX_JUDGE_FILE_CHARS
+    content = "x" * (limit + 311)
+    payload = {
+        "output": "done",
+        "tool_calls": [
+            {"name": "read", "args": {"path": "./src/data.txt"}, "result": None, "denied": False},
+            {
+                "name": "bash",
+                "args": {"command": "cat 'z file'; echo done"},
+                "result": "z",
+                "denied": False,
+            },
+        ],
+        "file_state": {
+            "data.txt": "other file",
+            "unused": "u",
+            "z file": "z",
+            "src/data.txt": content,
+            "src/data": "d",
+            "a": "a",
+        },
+    }
+
+    files = test_suite._suite_output(payload)["workspace_files"]
+
+    assert list(files) == ["src/data.txt", "z file", "a", "data.txt", "src/data", "unused"]
+    prefix, marker = files["src/data.txt"].split("… ")
+    assert prefix and content.startswith(prefix)
+    assert marker == f"[truncated: {len(content) - len(prefix)} chars]"
+    assert len(files["src/data.txt"]) <= limit
+    assert payload["file_state"]["src/data.txt"] == content
+
+
+def test_suite_evidence_budget_is_shared_with_tools_and_keeps_the_answer() -> None:
+    limit = test_suite._MAX_JUDGE_EVIDENCE_CHARS
+    calls = [{"name": "read", "args": {"path": "z"}, "result": "r" * 1900, "denied": False}] * 8
+    content = "w" * test_suite._MAX_JUDGE_FILE_CHARS
+    files = {p: content for p in "abcdefz"}
+    files["a"] = "雪" * len(content)  # Opik escapes this in its indented JSON.
+    answer = "A" * (limit + 1)
+
+    output = test_suite._suite_output({"tool_calls": calls, "output": answer, "file_state": files})
+
+    assert output["answer"] == answer
+    assert output["tool_calls"] == calls
+    shown = output["workspace_files"]
+    assert next(iter(shown)) == "z"
+    assert shown["z"] == content
+    assert "… [truncated:" in list(shown.values())[-1]
+    assert output["workspace_files_omitted"] == sorted(files.keys() - shown.keys())
+    assert output["workspace_files_omitted"]
+    assert len(json.dumps({"tool_calls": calls, "workspace_files": shown}, indent=2)) <= limit
+
+
+def test_oversized_tool_evidence_preserves_calls_and_marks_cuts() -> None:
+    limit = test_suite._MAX_JUDGE_EVIDENCE_CHARS
+    calls = [
+        {
+            "name": "write",
+            "args": {"path": "z", "content": "X" * limit},
+            "result": "ok",
+            "denied": False,
+        },
+        *[{"name": "read", "args": {"path": "z"}, "result": "Y" * 2000, "denied": False}] * 14,
+        {"name": "read", "args": {"path": "z"}, "result": None, "denied": False},
+    ]
+    output = test_suite._suite_output(
+        {"output": "", "tool_calls": calls, "file_state": {"z": "file" * 1000}}
+    )
+
+    bounded = output["tool_calls"]
+    assert [call["name"] for call in bounded] == [call["name"] for call in calls]
+    assert "… [truncated:" in bounded[0]["args"]
+    assert bounded[-1]["result"] is None
+    assert any("… [truncated:" in call["result"] for call in bounded[1:-1])
+    assert all(call["result"] for call in bounded[:-1])
+    assert len(json.dumps({"tool_calls": bounded, "workspace_files": {}}, indent=2)) <= limit
+    assert output["workspace_files_omitted"] == ["z"]
+
+
+def test_parallel_tool_calls_cannot_exhaust_the_budget_with_markers_alone() -> None:
+    limit = test_suite._MAX_JUDGE_EVIDENCE_CHARS
+    call = {"name": "read", "args": {"path": "z"}, "result": "X" * 2000, "denied": False}
+    calls = [call] * 1200
+    output = test_suite._suite_output(
+        {"output": "", "tool_calls": calls, "file_state": {"long-name" * 40: "file"}}
+    )
+
+    evidence = output["tool_calls"]
+    assert len(evidence) < len(calls)
+    assert (
+        evidence[-1]["name"]
+        == f"read … [truncated: {len(calls) - len(evidence)} subsequent tool calls]"
+    )
+    assert (
+        len(
+            json.dumps(
+                {"tool_calls": evidence, "workspace_files": output["workspace_files"]}, indent=2
+            )
+        )
+        <= limit
+    )
+    assert output["workspace_files_omitted"] == ["long-name" * 40]
+
+
+def test_suite_input_captures_the_actual_seed_once_in_turn_order(mocker: MockerFixture) -> None:
+    first, second = "The release is heliotrope.", "Understood."
+    history = [
+        ModelRequest(
+            parts=[
+                SystemPromptPart("private system text"),
+                UserPromptPart([TextContent(first, metadata={"private": "private metadata"})]),
+            ]
+        ),
+        ModelResponse(parts=[TextPart(second)]),
+        ModelRequest(
+            parts=[ToolReturnPart("read", "private tool text"), UserPromptPart("padding " * 9000)]
+        ),
+    ]
+    seed = mocker.Mock(return_value=history)
+    case = _case(
+        "recall", prompt="Say Ready.", followup_prompt="Which release?", message_history=seed
+    )
+
+    def run_case(actual: RegressionCase) -> dict[str, object]:
+        assert actual.message_history is not None
+        assert actual.message_history() is history
+        return {"output": "heliotrope", "tool_calls": [], "file_state": {}}
+
+    mocker.patch("evals.harness.regression.run_case", side_effect=run_case)
+
+    result = make_suite_task_fn({case.id: case})({"case_id": case.id})
+
+    seed.assert_called_once_with()
+    earlier = result["input"]["earlier_conversation"]
+    assert earlier.startswith(f"User: {first}\nAssistant: {second}\nUser: padding")
+    assert len(earlier) <= test_suite._MAX_EARLIER_CONVERSATION_CHARS
+    assert (
+        "… [truncated:" in earlier
+        and "private system text" not in earlier
+        and "private tool text" not in earlier
+        and "private metadata" not in earlier
+    )
+    assert result["input"] == {
+        "earlier_conversation": earlier,
+        "prompt": "Say Ready.",
+        "followup_prompt": "Which release?",
+    }
+
+
+def test_suite_input_shows_both_prompts_without_a_seed(mocker: MockerFixture) -> None:
+    case = _case("two-prompts", prompt="Say Ready.", followup_prompt="Now answer.")
+    mocker.patch(
+        "evals.harness.regression.run_case",
+        return_value={"output": "done", "tool_calls": [], "file_state": {}},
+    )
+
+    result = make_suite_task_fn({case.id: case})({"case_id": case.id})
+
+    assert list(result["input"].items()) == [
+        ("prompt", "Say Ready."),
+        ("followup_prompt", "Now answer."),
+    ]
 
 
 # --- selection + run wiring -------------------------------------------------------------------------

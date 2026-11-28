@@ -75,6 +75,22 @@ Consequence worth remembering: **scores from a logprob judge and a non-logprob j
 not directly comparable** — a modal judge's numbers are a baseline for *itself*, so don't read a
 gemini-judged gate against a modal-judged one and call the delta a regression.
 
+## What the Test Suite judge sees
+
+`python -m evals suite` gives the judge the prompt, any follow-up prompt, and up to 4,000 characters
+of seeded user and assistant conversation. The output contains the complete final answer, the tool
+calls in order (name, arguments, result and denial flag), and the final Workspace files. A call
+without a return has a `null` result. Opik supplies the assertions separately so the expected
+behavior stays out of the run evidence.
+
+The rendered `tool_calls` and `workspace_files` share a 24,000-character budget, including JSON
+escaping and indentation. If even abbreviated calls overflow it, the last visible tool name carries
+the number of subsequent calls omitted. A tool result has a 2,000-character cap
+and each file a 4,000-character cap. Files named in tool arguments have priority, followed by the
+remaining paths in sorted order. `… [truncated: N chars]` counts characters left out of an excerpt.
+`workspace_files_omitted` lists the paths whose contents did not fit. The local JSON report stores
+this evidence in each run's `output`.
+
 ## Mining regressions — `python -m evals mine`
 
 [**Trace Mining**](../docs/glossary.md) is the discovery half of the loop (ADR-0022 §8): it searches

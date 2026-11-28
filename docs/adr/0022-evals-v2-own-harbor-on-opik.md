@@ -447,3 +447,22 @@ For the duration of `opik.run_tests`, set LiteLLM's `OPENAI_API_BASE` and its hi
 `OPENAI_BASE_URL` to `{MODAL_ENDPOINT_URL}/v1` and `OPENAI_API_KEY` to a placeholder. Restore each
 variable's previous value or absence when the call exits, including on error. G-Eval keeps using
 its pre-built `ModalJudgeModel` for proxy headers and the Qwen `extra_body` and logprob workarounds.
+
+### Amendment (2026-11-28) — §20, the Test Suite judge sees the run evidence
+
+**Status.** Accepted. Amends §8.
+
+**Context.** A judge failed a correct quotation from `notes.txt` because the suite task supplied
+only the prompt and answer. Checking a claim about the Workspace requires access to what the agent
+read or left on disk. A fetched page or shell command may leave its only evidence in a tool return.
+
+**Decision.** The suite task supplies the prompts and seeded conversation as `input`. Its `output`
+contains the complete answer, ordered tool calls with results and denials from the message history,
+and bounded text from the final Workspace snapshot. Opik presents the assertions separately. The
+adapter forwards neither grading metadata nor the case's explanation of the expected behavior.
+
+**Consequences.** Each suite report preserves the evidence for its verdict. Visible cuts and omitted
+paths show where the evidence ends. The harness can grade directly from the run record for any judge
+model. Reading exported traces would couple the grade to export timing (ADR-0017 §4), and relying on
+Opik's agentic judge would make the evidence available to a judge depend on the SDK's model
+capability table.

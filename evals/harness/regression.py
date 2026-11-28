@@ -236,7 +236,7 @@ def _payload(
 ) -> dict[str, Any]:
     """The flat output dict the regression metrics + judges read (ADR-0017 §4,6).
 
-    ``tool_calls`` is de-dataclassed to plain ``{"name", "args"}`` dicts so the payload is
+    ``tool_calls`` carries each name, args, result and denial flag in a plain dict so the payload is
     JSON-serializable for Opik storage; ``file_state`` maps each Workspace-relative path to its text so
     a metric can assert a file was created / edited. ``max_steps`` mirrors the case's request cap for
     :class:`~evals.harness.metrics.MaxStepsMetric` (``None`` when the case sets no cap).
@@ -249,7 +249,12 @@ def _payload(
     degrades every run field to its empty default.
     """
     tool_calls = (
-        [{"name": call.name, "args": call.args} for call in record.tool_calls] if record else []
+        [
+            {"name": call.name, "args": call.args, "result": call.result, "denied": call.denied}
+            for call in record.tool_calls
+        ]
+        if record
+        else []
     )
     return {
         "output": record.output if record else "",
@@ -277,24 +282,32 @@ def _snapshot(workspace: Path) -> dict[str, str]:
     """Snapshot the Workspace's text files as ``{relative_posix_path: content}`` (ADR-0017 §6).
 
     Walks ``workspace`` for regular files, skipping the ``.git`` tree (a case may seed git history —
-    its objects are binary noise a metric never grades). A file over :data:`_MAX_SNAPSHOT_BYTES` or one
+    its objects are binary noise a metric never grades). Links contribute only when their targets
+    are eligible Workspace files too. A file over :data:`_MAX_SNAPSHOT_BYTES` or one
     that is not valid UTF-8 (a binary artifact) is recorded as a short elision marker instead of its
     bytes, so the payload stays a small, JSON-serializable map of what the agent left behind.
     """
     snapshot: dict[str, str] = {}
+    if workspace.is_symlink():  # The original temporary directory has been replaced.
+        return snapshot
+    workspace = workspace.resolve()
     for path in sorted(workspace.rglob("*")):
-        if not path.is_file() or ".git" in path.relative_to(workspace).parts:
+        relative_path = path.relative_to(workspace)
+        if ".git" in relative_path.parts:
             continue
-        relative = path.relative_to(workspace).as_posix()
         try:
-            size = path.stat().st_size
-        except OSError:
+            target = path.resolve(strict=True)
+            if ".git" in target.relative_to(workspace).parts or not target.is_file():
+                continue
+            size = target.stat().st_size
+        except (OSError, RuntimeError, ValueError):  # missing, looping, or outside the Workspace
             continue
+        relative = relative_path.as_posix()
         if size > _MAX_SNAPSHOT_BYTES:
             snapshot[relative] = f"[elided: {size} bytes > {_MAX_SNAPSHOT_BYTES} cap]"
             continue
         try:
-            snapshot[relative] = path.read_text(encoding="utf-8")
+            snapshot[relative] = target.read_text(encoding="utf-8")
         except (UnicodeDecodeError, OSError):
             snapshot[relative] = "[elided: not UTF-8 text]"
     return snapshot

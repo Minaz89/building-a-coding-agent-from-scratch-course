@@ -242,11 +242,10 @@ def regression_suite_item(case: RegressionCase) -> dict[str, Any]:
 
     ``data`` is what the suite task fn is handed (the prompt it drives the agent with, the case id it
     resolves the case by, and the tier it is sliced on); ``assertions`` is the case's natural-language
-    quality bar. The bar is a rubric, not judge-visible input — it states what "good" looks like
-    WITHOUT naming the expected value, so a judge reading ``input``/``output`` cannot cheat off it.
-    Carrying anything extra is safe for the same reason the prompt is not the whole story:
-    ``evals.harness.test_suite.suite_task_fn`` rebuilds ``input`` as the PROMPT alone, so nothing else
-    ever reaches the judge.
+    quality bar. Opik supplies the bar as a rubric. It states what "good" looks like without giving
+    away the expected value. The adapter in :func:`evals.harness.test_suite.make_suite_task_fn`
+    builds ``input`` from the prompts and any seeded conversation the agent received. Its ``output``
+    carries the answer and run evidence so the judge can check the answer against the Workspace.
 
     The ``description`` rides at ITEM level, never inside ``data``: opik 2.2.36 builds the suite's
     dataset item as ``DatasetItem(description=..., **item["data"])``, so a ``description`` key in

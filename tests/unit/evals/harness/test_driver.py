@@ -9,6 +9,7 @@ pre-filled ``message_history``. No network, no keys.
 
 from __future__ import annotations
 
+import json
 from collections.abc import AsyncIterator, Callable
 from pathlib import Path
 from unittest.mock import call
@@ -18,6 +19,7 @@ from pydantic_ai.messages import (
     ModelMessage,
     ModelRequest,
     ModelResponse,
+    RetryPromptPart,
     TextPart,
     ToolCallPart,
     ToolReturnPart,
@@ -66,7 +68,9 @@ def workspace(tmp_path: Path) -> Path:
     return tmp_path
 
 
-async def test_run_agent_once_returns_a_populated_record(workspace, install_model):
+async def test_run_agent_once_returns_a_populated_record(
+    workspace: Path, install_model: Callable[[FunctionModel], None]
+) -> None:
     """The happy path: one read then a final line → a fully populated record from the history."""
     install_model(read_then_finish(_NOTES, _FINAL))
 
@@ -76,10 +80,91 @@ async def test_run_agent_once_returns_a_populated_record(workspace, install_mode
     assert record.output == _FINAL
     # One model-request per leg: the tool-calling leg + the resume leg that produced text.
     assert record.steps == 2
-    assert record.tool_calls == [ToolCallRecord(name="read", args={"path": _NOTES})]
+    assert record.tool_calls == [
+        ToolCallRecord(name="read", args={"path": _NOTES}, result=f"1\t{_NOTES_BODY}", denied=False)
+    ]
     assert record.denied_tools == []
     # The read actually returned the file's contents through the real tool (proof the stack ran).
     assert any(_NOTES_BODY in str(tc) for tc in _tool_return_texts(record))
+
+
+def test_tool_result_matches_call_id_including_retries_denials_and_missing_returns() -> None:
+    record = _build_record(
+        [
+            ModelResponse(
+                parts=[
+                    ToolCallPart("read", {}, tool_call_id=call_id)
+                    for call_id in ("ok", "missing", "blocked", "dict", "list", "retry", "empty")
+                ]
+            ),
+            ModelRequest(
+                parts=[
+                    ToolReturnPart("read", {"n": 3}, tool_call_id="dict"),
+                    ToolReturnPart(
+                        "read", "no permission", tool_call_id="blocked", outcome="denied"
+                    ),
+                    RetryPromptPart("No such file", tool_name="read", tool_call_id="retry"),
+                    ToolReturnPart("read", "", tool_call_id="empty"),
+                    ToolReturnPart("read", ["one", {"two": 2}], tool_call_id="list"),
+                    ToolReturnPart("read", "file contents", tool_call_id="ok"),
+                ]
+            ),
+        ]
+    )
+
+    ok, missing, blocked, mapping, sequence, retry, empty = record.tool_calls
+    assert (ok.result, missing.result, empty.result) == ("file contents", None, "")
+    assert blocked.result == "no permission"
+    assert mapping.result is not None and json.loads(mapping.result) == {"n": 3}
+    assert sequence.result is not None and json.loads(sequence.result) == ["one", {"two": 2}]
+    assert retry.result == "No such file\n\nFix the errors and try again."
+    assert [c.denied for c in record.tool_calls] == [False, False, True, False, False, False, False]
+    assert record.denied_tools == ["read"]
+    assert record.first_denied_call_index == 2
+
+
+def test_tool_result_cut_keeps_a_prefix_and_marks_the_number_of_missing_characters() -> None:
+    limit = 2000
+    record = _build_record(
+        [
+            ModelResponse(parts=[ToolCallPart("bash", {}, tool_call_id=key) for key in ("a", "b")]),
+            ModelRequest(
+                parts=[
+                    ToolReturnPart("bash", "あ" * limit, tool_call_id="a"),
+                    ToolReturnPart("bash", "あ" * (limit + 10), tool_call_id="b"),
+                ]
+            ),
+        ]
+    )
+
+    exact, over = record.tool_calls
+    assert exact.result == "あ" * limit
+    assert over.result is not None and len(over.result) <= limit
+    prefix, marker = over.result.split("…")
+    assert prefix and prefix == "あ" * len(prefix)
+    assert marker == f" [truncated: {limit + 10 - len(prefix)} chars]"
+
+
+def test_tool_result_serialization_failure_preserves_the_rest_of_the_record() -> None:
+    record = _build_record(
+        [
+            ModelResponse(parts=[ToolCallPart("read", {}, tool_call_id=key) for key in ("a", "b")]),
+            ModelRequest(
+                parts=[
+                    ToolReturnPart("read", object(), tool_call_id="a", outcome="denied"),
+                    ToolReturnPart("read", "notes", tool_call_id="b", metadata="private sentinel"),
+                ]
+            ),
+            ModelResponse(parts=[TextPart("Finished.")]),
+        ]
+    )
+
+    assert record.output == "Finished."
+    assert [(c.result, c.denied) for c in record.tool_calls] == [
+        ("[tool result could not be serialized]", True),
+        ("notes", False),
+    ]
+    assert record.denied_tools == ["read"]
 
 
 async def test_tokens_are_summed_from_each_model_response_usage(workspace, install_model):

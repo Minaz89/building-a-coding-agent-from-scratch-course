@@ -62,7 +62,7 @@ One case is a `RegressionCase` (`evals/regression/case.py`) — pure data, no co
 | **`difficulty`** | `easy` \| `medium` \| `hard` — the Difficulty Tier `--difficulty` slices on (required). |
 | **`description`** | One sentence, `Tests that …` / `Tests whether …`, ≤ 160 chars: what this case tests, in plain words. It rides onto the Opik dataset item and into the table above (required, non-blank). |
 | **`symptom`** | One line: the regression this case catches. An invented case phrases it `"harness invariant: <one line>"`; a mined one names the bad behavior its trace showed (required). |
-| **`assertion`** | The same bar in English — it becomes the Test Suite item's assertion, judged on the agent's ANSWER. States the quality without naming the expected value, so a judge cannot cheat off it (required, non-blank). |
+| **`assertion`** | The same bar in English, judged against the agent's input, answer and run evidence. State the quality without naming the expected value, so the judge has to check the evidence (required, non-blank). |
 | `gate_mode` | `PermissionMode` — defaults to `BYPASS`. |
 | `permission_rules` | Optional `RuleSet` threaded into the gate. |
 | `resolve_permission` | Optional async approval resolver (default = headless auto-deny). |
@@ -234,13 +234,14 @@ assertion is judged against.
 | Scope | Every runnable case (`--case` / `--difficulty` slice it) | The same cases and the same filters — a full run is twenty agent runs plus judging, so `--difficulty` is the cost knob here too |
 | Gate | Per-metric thresholds, global, plus per-case failed scores | Suite `pass_rate` below `SUITE_PASS_BAR` (0.8) → non-zero exit |
 
-Surface (b) reuses the **same** run-and-grade path: its task adapter (`evals/harness/test_suite.py`)
+Surface (b) reuses the **same** run-and-grade path. Its task adapter (`evals/harness/test_suite.py`)
 calls the identical `regression_task_fn`, then reshapes the result to the Test Suites `{"input",
-"output"}` contract — keeping `input` to just the prompt the agent received so a leaked expected answer
-can never let the judge cheat. Because the judge only reads the answer, an assertion states the bar in
-terms the ANSWER shows; the mechanical half (which tool was called) is surface (a)'s job. Deterministic
-metrics catch exact regressions cheaply; NL assertions catch "the answer got worse in a way no single
-number captures". Neither replaces the other.
+"output"}` contract. The judge receives the prompts and any seeded conversation, the final answer,
+the recorded tool calls with their results, and text from the final Workspace snapshot. For example,
+an assertion about an accurate quotation can now be checked against the text returned by `read`.
+State the quality to judge without supplying the expected answer. Deterministic metrics catch exact
+regressions cheaply; NL assertions catch "the answer got worse in a way no single number captures".
+Neither replaces the other.
 
 > `opik.run_tests` runs every item of the suite it is handed and takes no item filter, so
 > `python -m evals suite --difficulty hard` first narrows `decode-regression-suite` to just the hard

@@ -241,6 +241,15 @@ The experiment's feedback scores, one mean per deterministic metric (this run wa
 EVAL_JUDGE_PROVIDER=gemini make eval-regression-suite
 ```
 
+To inspect a verdict, open `items[].runs[]` in the JSON report. The `input` holds the prompt,
+any follow-up prompt, and up to 4,000 characters of seeded conversation. The `output` holds
+the complete `answer`, ordered `tool_calls` (including arguments, result and denial), and
+`workspace_files` from the final snapshot. Check a disputed quotation against the recorded read
+result or the file itself. Tool and file evidence share 24,000 characters, with caps of 2,000 per
+tool result and 4,000 per file. Files named in tool arguments get first claim. Cuts are marked and
+`workspace_files_omitted` lists any remaining paths. Opik records the judge's verdict and reason
+for each assertion alongside the run.
+
 One Test Suite item, with its English assertion and pass criteria:
 
 ![](../assets/opik_test_case_example.png)

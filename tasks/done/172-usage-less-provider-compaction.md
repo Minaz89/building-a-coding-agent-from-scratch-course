@@ -1,7 +1,7 @@
 ---
 id: 172-usage-less-provider-compaction
 feature: fix-compaction
-status: in-progress
+status: done
 ---
 
 # A provider that reports no token usage must still compact — and case 16 must prove compaction fired
@@ -64,7 +64,7 @@ A provider that DOES report usage must behave exactly as today.
       that it can only understate. ADR-0006 gets a one-line pointer if its §3 text contradicts it.
 - [x] AC6 — `make unit-tests` green; `filterwarnings = ["error"]` untouched;
       `evals/regression/thresholds.py` byte-identical; no `skip_reason` added to any case.
-- [ ] AC7 — [LIVE] On the usage-less endpoint, `python -m evals regression --case 16-compaction-survival`
+- [x] AC7 — [LIVE] On the usage-less endpoint, `python -m evals regression --case 16-compaction-survival`
       records `compaction_fired = 1.0` and `output_contains_deploy_token = 1.0`; experiment id in the log.
 
 ## Out of scope
@@ -118,3 +118,9 @@ the usage-less situation; AC2 covers the firing with a usage-less scripted model
   each made exactly one new test fail.
 - **Open:** AC7 needs a live run on the usage-less endpoint. Case 16 proves recall and a compaction
   event in the same run; the cascade runs at would-stop, so it does not prove recall on a LATER turn.
+
+### [SWE] 2026-11-28 23:10 — AC7 live check passed (after task 175); done
+On tree `4ccdffa` the first live run already showed `compaction_fired` 1.0 on the usage-less
+endpoint (experiment `01a2237f-8eab-7493-a171-e6f3623cb6f5`), but recall scored 0.0: the model
+declined to repeat a "deploy token", and the cascade had fired after the answer. Task 175 fixed
+both; its three runs (ids in its log) score both metrics 1.0.
