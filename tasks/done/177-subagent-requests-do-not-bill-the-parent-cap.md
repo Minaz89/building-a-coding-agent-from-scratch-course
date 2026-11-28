@@ -1,7 +1,7 @@
 ---
 id: 177-subagent-requests-do-not-bill-the-parent-cap
 feature: evals-v2
-status: in-progress
+status: done
 ---
 
 # A subagent's model requests must not count against the parent run's request cap
@@ -62,7 +62,7 @@ only). Fix it in the eval harness; product code under `src/` does not change.
       parent's requests only and names `subagent_request_count`.
 - [x] AC7 — `make unit-tests` green; `filterwarnings = ["error"]` untouched;
       `evals/regression/thresholds.py` byte-identical; no `skip_reason` added; nothing under `src/`.
-- [ ] AC8 — [LIVE] `python -m evals regression --case 09-subagent-delegation` three times: the run
+- [x] AC8 — [LIVE] `python -m evals regression --case 09-subagent-delegation` three times: the run
       ends on a real answer, `capped` False, `subagent_request_count` > 0; then a full
       `python -m evals suite` in which cases 07 and 09 no longer end on the stop text.
 
@@ -107,3 +107,14 @@ parent-only so `usage_reported` and the token columns keep describing the same r
   `EVAL_JUDGE_MODEL`, six tests in `tests/unit/evals/harness/test_judges.py` fail — the hermeticity
   guard in `tests/conftest.py` does not clear those two. The unit numbers above were taken with the
   file moved aside. Handed to task 178, which works in the same module.
+
+### [SWE] 2026-11-29 03:50 — AC8 live check passed; done
+- Case 09, three solo runs under a 12-request ceiling (tree `4e0aada`): parent 2 / 2 / 2 requests,
+  `subagent_request_count` 18 / 5 / 5, `capped` False, a real answer each time — experiments
+  `01a223fa-5ef4-7af4-991f-466d743bab54`, `01a223fb-1ce0-7eee-9016-488e5d7c85db`,
+  `01a223fb-d544-7f1d-bbef-ca4dcaf94411`. Its cap went 8 → 3 in `1555618`.
+- Full runs on the final tree `1207eb6`: `python -m evals suite` → `decode-regression-suite` v7,
+  **22 of 22 items passed** (cases 07 and 09 included; report
+  `.decode/evals/suite-reports/20261128-213816-v7.json`); the regression gate → 4 passed,
+  experiment `01a22414-7715-7659-8dc7-57b5e956cce8`, every metric 1.000 including `max_steps`
+  (19/19) and `g_eval_metric` (7/7 scored).
