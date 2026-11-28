@@ -34,6 +34,7 @@ from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from opik.evaluation.metrics import GEval
 from opik.evaluation.metrics.base_metric import BaseMetric
 from opik.evaluation.metrics.score_result import ScoreResult
 
@@ -83,8 +84,9 @@ class CaseScopedMetric(BaseMetric):
     item (a read-discipline metric grading another case's output is noise — the same reasoning that
     keeps a benchmark's per-task judge off other tasks, ADR-0017 §7). This wrapper reads the item's
     ``case_id`` and delegates to ``inner`` only on a match, else returns ``[]`` — Opik treats an empty
-    list as zero score results, so the metric simply does not apply to that item. ``track=False`` for
-    the same offline reason the code metrics use (ADR-0017 §9).
+    list as zero score results, so the metric simply does not apply to that item. Capped runs are
+    unscorable by G-Eval because the driver substituted stop text for the answer. ``track=False``
+    for the same offline reason the code metrics use (ADR-0017 §9).
     """
 
     def __init__(self, case_id: str, inner: BaseMetric) -> None:
@@ -95,6 +97,13 @@ class CaseScopedMetric(BaseMetric):
     def score(self, case_id: Any = None, **kwargs: Any) -> ScoreResult | list[ScoreResult]:
         if case_id != self._case_id:
             return []
+        if kwargs.get("capped") and isinstance(self._inner, GEval):
+            return ScoreResult(
+                name=self.name,
+                value=0.0,
+                scoring_failed=True,
+                reason="run was capped; the judge never saw a real answer",
+            )
         # Forward the full scoring dict (case_id included) exactly as Opik would to a bare metric;
         # ``inner`` absorbs what it does not name through its own ``**ignored_kwargs``.
         return self._inner.score(case_id=case_id, **kwargs)
@@ -229,6 +238,7 @@ def _payload(
     JSON-serializable for Opik storage; ``file_state`` maps each Workspace-relative path to its text so
     a metric can assert a file was created / edited. ``max_steps`` mirrors the case's request cap for
     :class:`~evals.harness.metrics.MaxStepsMetric` (``None`` when the case sets no cap).
+    ``capped`` marks runs that exceeded the cap and received the driver's stop text.
     ``compaction_events`` reports how many times the auto-compaction cascade fired (the
     compaction-survival case reads it to prove firing). Two failure
     channels, both absorbed by the metrics' ``**ignored_kwargs``: ``agent_error`` names a crashed run
@@ -248,6 +258,9 @@ def _payload(
         "compaction_events": record.compaction_events if record else 0,
         "file_state": file_state,
         "max_steps": case.max_requests,
+        "capped": record is not None
+        and case.max_requests is not None
+        and record.steps > case.max_requests,
         "agent_error": agent_error,
         "infra_error": infra_error,
     }

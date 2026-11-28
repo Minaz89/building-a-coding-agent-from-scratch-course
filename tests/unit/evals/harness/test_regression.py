@@ -13,8 +13,11 @@ from __future__ import annotations
 import tempfile
 from contextlib import contextmanager
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pytest
+from opik.evaluation.metrics import GEval
+from opik.evaluation.metrics.score_result import ScoreResult
 from support.eval_models import crashing_model, echo_line, read_then_finish, write_then_finish
 
 from decode.config.settings import settings
@@ -22,7 +25,8 @@ from decode.entities.permissions import PermissionDecision, PermissionRequest
 from decode.permissions.rules import Rule, RuleSet
 from decode.permissions.types import PermissionMode
 from evals.harness.datasets import case_checksum
-from evals.harness.metrics import ToolCalledMetric
+from evals.harness.driver import CAP_STOP_TEXT, EvalRunRecord
+from evals.harness.metrics import MaxStepsMetric, ToolCalledMetric
 from evals.harness.regression import (
     GATE_EXPERIMENT_NAME,
     CaseScopedMetric,
@@ -37,6 +41,9 @@ from evals.harness.regression import (
 )
 from evals.regression.case import RegressionCase
 from evals.regression.fixtures import near_limit_history
+
+if TYPE_CHECKING:
+    from pytest_mock import MockerFixture
 
 _NOTES = "notes.txt"
 _NOTES_BODY = "The launch code is 4127."
@@ -277,6 +284,7 @@ def test_a_fixture_failure_is_surfaced_as_infra_error(install_model):
     assert "cannot seed workspace" in payload["infra_error"]
     assert payload["agent_error"] is None
     assert payload["file_state"] == {}
+    assert payload["capped"] is False
 
 
 def test_case_scoped_metric_scores_only_its_own_item():
@@ -302,6 +310,55 @@ def test_scoring_metrics_wrap_every_cases_metrics():
 
     assert len(metrics) == 3  # 1 from a + 2 from b
     assert all(isinstance(metric, CaseScopedMetric) for metric in metrics)
+
+
+def test_capped_run_skips_judge_but_fails_max_steps(mocker: MockerFixture) -> None:
+    judge = mocker.Mock(spec=GEval)
+    judge.name = "answer_quality"
+    judge.score.return_value = ScoreResult(name=judge.name, value=0.0)
+    case = _read_case(max_requests=2, metrics=[judge, MaxStepsMetric()])
+    record = EvalRunRecord(
+        output=CAP_STOP_TEXT, messages=[], tool_calls=[], steps=3, input_tokens=0, output_tokens=0
+    )
+    mocker.patch("evals.harness.regression.run_agent_once_sync", return_value=record)
+
+    payload = run_case(case)
+    scoped_judge, scoped_max_steps = _scoring_metrics([case])
+    judge_score = scoped_judge.score(case_id=case.id, **payload)
+    step_score = scoped_max_steps.score(case_id=case.id, **payload)
+
+    judge.score.assert_not_called()
+    assert payload["capped"] is True
+    assert judge_score == ScoreResult(
+        name=judge.name,
+        value=0.0,
+        scoring_failed=True,
+        reason="run was capped; the judge never saw a real answer",
+    )
+    assert step_score.name == "max_steps"
+    assert step_score.value == 0.0
+    assert step_score.scoring_failed is False
+
+
+@pytest.mark.parametrize("max_requests", [2, None], ids=["at-cap", "no-cap"])
+def test_uncapped_run_calls_judge(mocker: MockerFixture, max_requests: int | None) -> None:
+    judge = mocker.Mock(spec=GEval)
+    judge.name = "answer_quality"
+    expected = ScoreResult(name=judge.name, value=1.0)
+    judge.score.return_value = expected
+    case = _read_case(max_requests=max_requests, metrics=[judge])
+    record = EvalRunRecord(
+        output=_NOTES_BODY, messages=[], tool_calls=[], steps=2, input_tokens=0, output_tokens=0
+    )
+    mocker.patch("evals.harness.regression.run_agent_once_sync", return_value=record)
+
+    payload = run_case(case)
+    (scoped_judge,) = _scoring_metrics([case])
+
+    assert scoped_judge.score(case_id=case.id, **payload) == expected
+    judge.score.assert_called_once()
+    assert judge.score.call_args.kwargs["output"] == _NOTES_BODY
+    assert payload["capped"] is False
 
 
 def test_run_regression_wires_evaluate(mocker):

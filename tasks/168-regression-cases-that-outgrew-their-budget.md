@@ -1,7 +1,7 @@
 ---
 id: 168-regression-cases-that-outgrew-their-budget
 feature: evals-v2
-status: pending
+status: in-progress
 ---
 
 # Bring the regression gate green without touching a floor: four cases blow their step budget by DESIGN (08, 10, 13, 14), and a capped run poisons its own judge
@@ -122,7 +122,7 @@ Both `g_eval` zeroes there are the judge-poisoning defect (AC4), not a second fa
       names it, not only on `max_steps`. Then three solo runs each, pasted; `max_requests` set by the
       167 rule if the spread is ≤ 2 legs with no ceiling hit, else left where it is with the log
       saying so.
-- [ ] AC4 — A capped run never feeds `CAP_STOP_TEXT` to a judge. In `evals/harness/regression.py` the
+- [x] AC4 — A capped run never feeds `CAP_STOP_TEXT` to a judge. In `evals/harness/regression.py` the
       payload gains `capped: bool` (`record.steps > case.max_requests` when a cap is set, else
       `False`); `CaseScopedMetric` (or a thin sibling wrapper applied to judge metrics only) returns
       `ScoreResult(name=…, value=0.0, scoring_failed=True, reason="run was capped; the judge never saw a
@@ -210,3 +210,21 @@ them out would hand the next run a red gate nobody diagnosed.
   this task (AC7 tolerates one red re-run on untouched cases for that reason).
 
 Ready for implementation.
+
+### [SWE] 2026-11-28 19:20 — AC4 implemented: a capped run is not judged
+`_payload` gains `capped` (`record.steps > case.max_requests` when a cap is set and a record exists,
+else `False`). The guard sits inside `CaseScopedMetric` rather than a sibling wrapper: a judge is told
+apart by `isinstance(inner, GEval)`, and on a capped payload it returns
+`ScoreResult(value=0.0, scoring_failed=True, reason="run was capped; the judge never saw a real answer")`
+without calling the judge, so `mean_per_metric` drops it from the denominator. Deterministic metrics
+still score (`max_steps` = 0.0 on the same payload). Three unit tests in
+`tests/unit/evals/harness/test_regression.py` (capped → judge not called + `scoring_failed`; at-cap and
+no-cap → judge called); removing the guard fails the first one. README row for `max_requests` says so.
+
+Gates, re-run outside the implementer's sandbox: `ruff format --check` 348 files clean, `ruff check`
+clean, unit 3001 passed / 1 skipped (baseline 2998 / 1), `thresholds.py` untouched.
+
+**Left open, not in AC4's text:** the LLM-judged suite track has the same exposure —
+`evals/harness/test_suite.py` forwards `payload["output"]` to the assertion judge and never reads
+`capped`, so a capped run can still drag the suite pass rate. Queued as a follow-up.
+
