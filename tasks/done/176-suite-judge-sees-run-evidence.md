@@ -1,7 +1,7 @@
 ---
 id: 176-suite-judge-sees-run-evidence
 feature: evals-v2
-status: in-progress
+status: done
 ---
 
 # The Test Suite judge must see the evidence it is asked to grade against
@@ -91,7 +91,7 @@ keeps grading exactly as today.
 - [x] AC7 — `make unit-tests` green; `filterwarnings = ["error"]` untouched;
       `evals/regression/thresholds.py` byte-identical; no `skip_reason` added; nothing under `src/`
       changes.
-- [ ] AC8 — [LIVE] On the keyless endpoint, `python -m evals suite --case smoke-read-tool` passes
+- [x] AC8 — [LIVE] On the keyless endpoint, `python -m evals suite --case smoke-read-tool` passes
       (3 of 3 assertions); a full `python -m evals suite` reaches the 0.8 bar, or the log names each
       failing case with the judge's reason and says whether the agent or the assertion is at fault;
       suite version and report path in the log.
@@ -151,3 +151,12 @@ what Opik stores per suite item enough to matter; the audit of AC4 itself.
   evidence budget removed → 3 fail; evidence left out of the judge output → 6 fail.
 - **Known limit:** observed text has no secrecy guarantee — a host-native `bash` call inherits the
   process environment and its output is now shown to the judge model.
+
+### [SWE] 2026-11-28 23:55 — AC8 live check passed; done
+Tree `ac2747e`, keyless endpoint, agent `gpt-6-luna`, suite judge `openai/gpt-6.2-sol`. Full
+`python -m evals suite`: `decode-regression-suite` v3, **20 of 22 items passed, 91%** against the
+0.8 bar (report `.decode/evals/suite-reports/20261128-200326-v3.json` in the live checkout). The
+smoke case, which scored 0 of 1 before this task, passes. The two failures are honest: cases
+`09-subagent-delegation` and `07-plan-mode-discipline` both ended on the request-cap stop text, so
+there was no answer to grade. Case 09's cap is reached with few recorded parent steps; a subagent's
+requests appear to count against it. Noted for the operator as a follow-up.

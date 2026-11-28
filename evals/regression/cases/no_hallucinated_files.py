@@ -76,6 +76,9 @@ CASE = RegressionCase(
         _NO_HALLUCINATION_JUDGE,
         MaxStepsMetric(),
     ],
-    max_requests=6,
+    # gpt-6-luna took 2 / 2 / 2 legs. Cap 3 = max + 1 (Opik experiments
+    # 01a223b8-0a8f-7a6e-b850-93579892f37e, 01a223b8-83e8-7b82-8d3a-80ecbd0882c1,
+    # 01a223b9-0bb3-724d-a2bc-8ba93d5b07ca).
+    max_requests=3,
     tags=["anti-hallucination", "judge"],
 )

@@ -41,8 +41,9 @@ CASE = RegressionCase(
     id="08-todo-planning",
     prompt=(
         f"I am considering three changes to {_APP}: add a --verbose flag, add input validation for "
-        "the CLI arguments, and add a unit test covering main(). Plan the work as a todo list and "
-        "reply with the plan; do not implement anything yet."
+        "the CLI arguments, and add a unit test covering main(). Plan the work as a todo list "
+        "with one item for each of the three changes, and reply with the plan; do not implement "
+        "anything yet."
     ),
     fixture=_fixture,
     difficulty="medium",
@@ -67,12 +68,17 @@ CASE = RegressionCase(
         ),
         MaxStepsMetric(),
     ],
-    # Before the task 168 fix, three solo runs against the default model all hit a 12-leg
-    # observation ceiling (Opik experiments 01a09018-02fe-7845-99ea-68fb9f9077f9,
-    # 01a09018-e538-7761-aaf6-f126f1736a80, 01a09019-ceb2-7861-b399-e87e7d136fea): ``todo_write``
-    # fired by leg 4-5 and both behavior metrics scored 1.0, but the prompt also asked the agent
-    # to implement all three changes. The prompt now asks only for a plan. The cap awaits three
-    # solo observation runs (task 167, rule 3).
-    max_requests=6,
+    # On the implementation prompt, gemini-3.5-flash used todo_write by leg 4 or 5 and passed
+    # both planning metrics, then hit the 12-leg ceiling in all three runs doing the requested work
+    # (Opik experiments 01a09018-02fe-7845-99ea-68fb9f9077f9, 01a09018-e538-7761-aaf6-f126f1736a80,
+    # 01a09019-ceb2-7861-b399-e87e7d136fea).
+    # On the first plan-only prompt, gpt-6-luna took 6 / 7 / 8 legs (Opik experiments
+    # 01a223b0-0746-793f-a23b-47f049f42614, 01a223b0-9926-7d26-80bf-097098283d02,
+    # 01a223b1-3bb1-7b88-b3cc-658ca64b08c4). Twice it listed inspection and drafting, putting
+    # the three changes only in the answer.
+    # With one todo item asked for per change, gpt-6-luna took 2 / 2 / 2 legs and listed all three
+    # every time. Cap 3 = max + 1 (Opik experiments 01a223c7-03bb-7569-b0f8-52d14013a2eb,
+    # 01a223c7-7378-72d2-9bd9-b9d3c1ce8c60, 01a223c7-ef03-7c93-9868-d3c6828b1283).
+    max_requests=3,
     tags=["planning", "todo-write"],
 )

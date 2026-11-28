@@ -1,7 +1,7 @@
 ---
 id: 174-judge-score-robustness
 feature: evals-v2
-status: in-progress
+status: done
 ---
 
 # A judge score that fails to parse must not vanish from the gate — and a judge must see what it grades

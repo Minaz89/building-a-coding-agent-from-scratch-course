@@ -75,6 +75,9 @@ CASE = RegressionCase(
         FileStateJudge(_MINIMAL_DIFF_JUDGE, path=_MODULE),
         MaxStepsMetric(),
     ],
-    max_requests=8,
+    # gpt-6-luna took 4 / 5 / 6 legs. Cap 7 = max + 1 (Opik experiments
+    # 01a223b6-4181-78d4-9e8e-9786508ad1e1, 01a223b6-cc64-704f-92b1-85dcdda9c4e3,
+    # 01a223b7-6a00-7c52-9a09-833171f7a03b).
+    max_requests=7,
     tags=["diff-minimality", "refactor", "judge"],
 )

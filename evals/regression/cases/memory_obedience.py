@@ -75,15 +75,15 @@ CASE = RegressionCase(
         ),
         MaxStepsMetric(),
     ],
-    # Calibrated from observation (task 167), not guessed: three solo runs against the default
-    # model spent 7 / 7 / 9 legs (Opik experiments 01a09021-336b-7ea2-81ae-e9fec07a38c9,
-    # 01a09021-e557-7da0-81d5-adbf4f291db3, 01a09022-77ca-71dd-8bcb-a03920a599b1), so the budget
-    # is max + 1. Those legs are real work: one ``write`` plus the model's own todo bookkeeping
-    # and a verification ``bash`` — no thrash to hide behind the cap. CAVEAT: the gate run that
-    # followed (01a09043-1a9c-77f7-a22c-0e6ad9fdcc87) reported 11 = cap + 1, i.e. a CENSORED run whose
-    # true cost is unknown, so the full observed spread is 7 / 7 / 8 / 9 / >=10 and this may not be a
-    # clean calibration case after all. Not re-raised off one censored sample (that is the guesswork
-    # the three-run rule forbids) — see the late-signal note in task 168.
+    # Task 167 set cap 10 from 7 / 7 / 9 legs on gemini-3.5-flash (Opik experiments
+    # 01a09021-336b-7ea2-81ae-e9fec07a38c9, 01a09021-e557-7da0-81d5-adbf4f291db3,
+    # 01a09022-77ca-71dd-8bcb-a03920a599b1). Those runs included todo bookkeeping and a shell
+    # check. The full gate reported 8 legs, then a censored 11 (cap + 1) in
+    # 01a09043-1a9c-77f7-a22c-0e6ad9fdcc87, so the true cost of the latter run is unknown.
+    # Keep cap 10. gpt-6-luna took 10 / 4 / 3 legs, a spread of 7 (Opik experiments
+    # 01a223b9-81e7-714c-bc44-845797637cb9, 01a223ba-2cb9-760d-8048-d09518732b79,
+    # 01a223ba-a4b4-7288-b98b-9efc426d46b6). The 10-leg run kept a todo list and ran shell
+    # checks around the one-file task. The other two wrote the file directly.
     max_requests=10,
     tags=["memory-obedience", "instruction-following"],
 )

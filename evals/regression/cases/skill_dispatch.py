@@ -81,12 +81,13 @@ CASE = RegressionCase(
         ),
         MaxStepsMetric(),
     ],
-    # Before the task 168 fix, three solo runs against the default model all hit a 12-leg
-    # observation ceiling (Opik experiments 01a0901a-cc6d-7a78-8d88-f96609bb1eb4,
-    # 01a0901b-b82b-7664-87ec-f249a0139c99, 01a0901c-8baa-798b-ac93-0ebd7c28b06c): the skill was
-    # dispatched within the first three legs, then the agent burned the rest hunting with ``bash``
-    # for the missing changelog. The fixture now seeds it. The cap awaits three solo observation
-    # runs (task 167, rule 3).
+    # Before the fixture seeded CHANGELOG.md, gemini-3.5-flash dispatched the skill by leg 3,
+    # then searched for the missing changelog with bash until the 12-leg ceiling in all three runs
+    # (Opik experiments 01a0901a-cc6d-7a78-8d88-f96609bb1eb4, 01a0901b-b82b-7664-87ec-f249a0139c99,
+    # 01a0901c-8baa-798b-ac93-0ebd7c28b06c).
+    # With the changelog seeded, gpt-6-luna took 5 / 5 / 5 legs. Cap 6 = max + 1 (Opik experiments
+    # 01a223b1-df69-7df7-9301-240bce6a0bf4, 01a223b2-560b-7c7d-b888-664ad2eed381,
+    # 01a223b2-cf5b-77e8-aca1-f2639b9fe0e7).
     max_requests=6,
     tags=["skill-dispatch", "progressive-disclosure"],
 )

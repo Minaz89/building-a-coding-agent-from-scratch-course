@@ -1,7 +1,7 @@
 ---
 id: 173-evals-on-keyless-openai-compatible-endpoint
 feature: evals-v2
-status: in-progress
+status: done
 ---
 
 # Run the Test Suite judge and set reasoning effort on a keyless OpenAI-compatible endpoint

@@ -85,7 +85,8 @@ def test_todo_planning_prompt_asks_for_a_plan_only() -> None:
     prompt = case_by_id("08-todo-planning").prompt
 
     assert prompt.endswith(
-        "Plan the work as a todo list and reply with the plan; do not implement anything yet."
+        "Plan the work as a todo list with one item for each of the three changes, "
+        "and reply with the plan; do not implement anything yet."
     )
 
 
